@@ -1,0 +1,205 @@
+export type PieceColor = 'w' | 'b';
+export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
+
+export type MoveClassification =
+  | 'book'
+  | 'brilliant'
+  | 'best'
+  | 'excellent'
+  | 'good'
+  | 'inaccuracy'
+  | 'mistake'
+  | 'blunder';
+
+export interface EngineScore {
+  /** Centipawns from White's perspective (+ means White is better) */
+  cp: number | null;
+  /** Mate in N moves from White's perspective (+ means White mates, - means Black mates) */
+  mate: number | null;
+}
+
+export interface EngineLine {
+  multipv: number;
+  depth: number;
+  score: EngineScore;
+  /** UCI move sequence e.g. ['e2e4', 'e7e5', 'g1f3'] */
+  pvUci: string[];
+  /** SAN move sequence converted for human reading */
+  pvSan: string[];
+}
+
+export interface EngineAnalysis {
+  fen: string;
+  depth: number;
+  bestMoveUci: string | null;
+  bestMoveSan: string | null;
+  score: EngineScore;
+  lines: EngineLine[];
+}
+
+export interface HangingPieceInfo {
+  square: string;
+  piece: PieceType;
+  color: PieceColor;
+  value: number;
+}
+
+export interface TacticalFacts {
+  gamePhase: 'opening' | 'middlegame' | 'endgame';
+  openingName: string | null;
+  openingEco: string | null;
+  isCapture: boolean;
+  capturedPiece: PieceType | null;
+  isCheck: boolean;
+  isCheckmate: boolean;
+  isCastling: boolean;
+  isPromotion: boolean;
+  playerHangingPiecesAfter: HangingPieceInfo[];
+  opponentHangingPiecesAfter: HangingPieceInfo[];
+  missedTacticCapture: boolean;
+  missedMate: boolean;
+  allowedMate: boolean;
+  materialDiffWhiteBefore: number;
+  materialDiffWhiteAfter: number;
+  centerControlDelta: number;
+  developedMinorPiece: boolean;
+  movedSamePieceTwiceInOpening: boolean;
+}
+
+export interface MoveRecord {
+  ply: number;
+  moveNumber: number;
+  color: PieceColor;
+  san: string;
+  uci: string;
+  from: string;
+  to: string;
+  fenBefore: string;
+  fenAfter: string;
+  isPlayerMove: boolean;
+  /** Evaluation BEFORE this move (White's perspective) */
+  evalBefore: EngineScore;
+  /** Evaluation AFTER this move (White's perspective) */
+  evalAfter: EngineScore;
+  /** Best move engine recommended BEFORE this move */
+  bestMoveUci: string | null;
+  bestMoveSan: string | null;
+  /** Principal variation if player played the best move */
+  bestLineSan: string[];
+  /** Best refutation / continuation AFTER player's move */
+  continuationSan: string[];
+  /** Win probability drop for the moving side (0 to 100) */
+  winProbLoss: number;
+  /** Centipawn loss for the moving side */
+  cpLoss: number;
+  classification: MoveClassification;
+  facts: TacticalFacts;
+  /** Fast deterministic explanation grounded in Stockfish + board facts */
+  deterministicCoach: string;
+  /** Enriched Gemini AI explanation (populated asynchronously when API key is configured) */
+  aiCoach?: string;
+  aiLoading?: boolean;
+  aiError?: string;
+}
+
+export interface BoardArrow {
+  from: string;
+  to: string;
+  color: 'green' | 'red' | 'amber' | 'blue';
+  opacity?: number;
+}
+
+export interface DifficultyPreset {
+  id: string;
+  name: string;
+  elo: number;
+  skillLevel: number;
+  moveTimeMs: number;
+  depthLimit: number;
+  description: string;
+}
+
+export type CoachMode = 'realtime' | 'exam';
+
+export type GeminiModelId = 'gemini-helium' | 'gemini-3.5-flash-lite' | 'gemini-4-neon';
+
+export interface AppSettings {
+  geminiApiKey: string;
+  geminiModel: GeminiModelId;
+  autoAskGeminiOnMove: boolean;
+  coachMode: CoachMode;
+  showEvalBar: boolean;
+  showBestMoveArrow: boolean;
+  soundEnabled: boolean;
+  boardTheme: 'emerald' | 'walnut' | 'slate';
+}
+
+export interface SavedGameSummary {
+  id: string;
+  dateIso: string;
+  playerColor: PieceColor;
+  difficultyName: string;
+  difficultyElo: number;
+  result: 'win' | 'loss' | 'draw' | 'unfinished';
+  resultReason: string;
+  openingName: string;
+  playerAccuracy: number;
+  totalMoves: number;
+  counts: Record<MoveClassification, number>;
+  moves: MoveRecord[];
+}
+
+export type LessonCategory = 'opening' | 'tactics' | 'strategy' | 'endgame';
+export type LessonLevel = 'Dasar' | 'Menengah' | 'Lanjutan' | 'Mahir';
+
+export interface DemoStep {
+  uci: string;
+  san: string;
+  explanation: string;
+  arrows?: BoardArrow[];
+}
+
+export interface InteractiveDrill {
+  id: string;
+  title: string;
+  prompt: string;
+  fen: string;
+  playerColor: PieceColor;
+  /**
+   * Alternating sequence of moves starting with player's move:
+   * [playerMove1Uci, opponentReply1Uci, playerMove2Uci, ...]
+   * Length is always odd (1, 3, 5...).
+   */
+  solutionUci: string[];
+  /** Optional alternate winning first moves (UCI) accepted as valid */
+  acceptedFirstMovesUci?: string[];
+  hint: string;
+  successExplanation: string;
+  arrowsOnHint?: BoardArrow[];
+}
+
+export interface AcademyLesson {
+  id: string;
+  category: LessonCategory;
+  level: LessonLevel;
+  order: number;
+  title: string;
+  subtitle: string;
+  estimatedMinutes: number;
+  summary: string;
+  keyPrinciples: string[];
+  commonMistakes: string[];
+  demoStartFen: string;
+  demoOrientation: PieceColor;
+  demoSteps: DemoStep[];
+  drills: InteractiveDrill[];
+}
+
+export interface CoachChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  fenAtQuestion: string;
+  timestamp: number;
+  source: 'gemini' | 'deterministic';
+}

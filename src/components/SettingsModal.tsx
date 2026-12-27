@@ -1,0 +1,258 @@
+import React, { useState } from 'react';
+import { CheckCircle2, Eye, EyeOff, Key, Loader2, ShieldAlert, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import type { AppSettings, GeminiModelId } from '../types/chess';
+import { testGeminiConnection } from '../services/geminiCoach';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: AppSettings;
+  onUpdate: (next: AppSettings) => void;
+  onClose: () => void;
+}
+
+const MODEL_OPTIONS: { id: GeminiModelId; label: string; note: string }[] = [
+  {
+    id: 'gemini-helium',
+    label: 'Gemini Helium (Rekomendasi)',
+    note: 'Cepat, hemat token, dan tersedia di free tier maupun paid tier.',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
+    note: 'Respons paling cepat dan kuota paling ringan untuk analisis rutin tiap langkah.',
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    note: 'Penalaran strategis paling dalam (memerlukan paid tier API key).',
+  },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onUpdate, onClose }) => {
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  if (!open) return null;
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    const res = await testGeminiConnection(settings.geminiApiKey, settings.geminiModel);
+    setTestResult(res);
+    setTesting(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-emerald-400" />
+            <h2 className="text-lg font-bold text-white">Pengaturan Pelatih AI & Papan</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-5">
+          {/* Gemini API Section */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <Key className="w-4 h-4 text-emerald-400" />
+              <h3 className="text-sm font-bold text-white">Integrasi Hybrid AI Coach (Gemini API)</h3>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Stockfish WebAssembly menghitung evaluasi dan taktik 100% lokal di browser. Jika kamu mengisi API Key
+              Gemini, hasil analisis Stockfish akan diterjemahkan menjadi penjelasan bahasa Indonesia yang natural
+              sekaligus membuka fitur tanya-jawab posisi.
+            </p>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Gemini API Key</label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    value={settings.geminiApiKey}
+                    onChange={(e) => {
+                      setTestResult(null);
+                      onUpdate({ ...settings, geminiApiKey: e.target.value });
+                    }}
+                    placeholder="Tempel API key dari Google AI Studio (aistudio.google.com)"
+                    className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none px-3.5 py-2.5 pr-10 text-sm text-slate-100 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((s) => !s)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    title={showKey ? 'Sembunyikan key' : 'Tampilkan key'}
+                  >
+                    {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleTest}
+                  disabled={testing || !settings.geminiApiKey.trim()}
+                  className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Uji Key'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                API key hanya disimpan secara lokal di <code className="text-slate-400">localStorage</code> browser
+                ini dan dikirim langsung ke endpoint resmi Google Gemini API.
+              </p>
+            </div>
+
+            {testResult && (
+              <div
+                className={`rounded-xl p-3 text-xs flex items-start gap-2 border ${
+                  testResult.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                    : 'bg-rose-500/10 border-rose-500/40 text-rose-200'
+                }`}
+              >
+                {testResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <span>{testResult.message}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Model Gemini</label>
+              <div className="space-y-2">
+                {MODEL_OPTIONS.map((opt) => (
+                  <label
+                    key={opt.id}
+                    className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                      settings.geminiModel === opt.id
+                        ? 'bg-emerald-500/10 border-emerald-500/50'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="geminiModel"
+                      checked={settings.geminiModel === opt.id}
+                      onChange={() => onUpdate({ ...settings, geminiModel: opt.id })}
+                      className="mt-1 accent-emerald-500"
+                    />
+                    <div>
+                      <div className="text-xs font-semibold text-white">{opt.label}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{opt.note}</div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-slate-200">
+                  Otomatis jelaskan setiap langkah dengan Gemini
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  Jika dimatikan, penjelasan deterministik tampil instan dan kamu bisa menekan tombol "Analisis Mendalam Gemini" hanya pada langkah penting untuk menghemat kuota.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoAskGeminiOnMove}
+                onChange={(e) => onUpdate({ ...settings, autoAskGeminiOnMove: e.target.checked })}
+                className="w-4 h-4 accent-emerald-500 shrink-0"
+              />
+            </label>
+          </div>
+
+          <hr className="border-slate-800" />
+
+          {/* Board & UX preferences */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-bold text-white">Tampilan Papan & Audio</h3>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Tema Papan</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'emerald', label: 'Turnamen Hijau', light: '#e8eedd', dark: '#5d8a66' },
+                    { id: 'walnut', label: 'Kayu Klasik', light: '#f0d9b5', dark: '#b58863' },
+                    { id: 'slate', label: 'Modern Biru', light: '#dbe4ee', dark: '#64748b' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onUpdate({ ...settings, boardTheme: t.id })}
+                    className={`p-2.5 rounded-xl border text-left transition-colors ${
+                      settings.boardTheme === t.id
+                        ? 'border-emerald-500 bg-emerald-500/10'
+                        : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex w-full h-5 rounded overflow-hidden mb-1.5">
+                      <div className="w-1/2 h-full" style={{ backgroundColor: t.light }} />
+                      <div className="w-1/2 h-full" style={{ backgroundColor: t.dark }} />
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-200">{t.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onUpdate({ ...settings, soundEnabled: !settings.soundEnabled })}
+                className="flex items-center justify-between p-3 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200"
+              >
+                <span className="inline-flex items-center gap-2">
+                  {settings.soundEnabled ? (
+                    <Volume2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <VolumeX className="w-4 h-4 text-slate-500" />
+                  )}
+                  Suara Langkah
+                </span>
+                <span className={settings.soundEnabled ? 'text-emerald-400' : 'text-slate-500'}>
+                  {settings.soundEnabled ? 'Aktif' : 'Mati'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onUpdate({ ...settings, showBestMoveArrow: !settings.showBestMoveArrow })}
+                className="flex items-center justify-between p-3 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200"
+              >
+                <span>Panah Langkah Terbaik</span>
+                <span className={settings.showBestMoveArrow ? 'text-emerald-400' : 'text-slate-500'}>
+                  {settings.showBestMoveArrow ? 'Aktif' : 'Mati'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-slate-800 flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+          >
+            Simpan & Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

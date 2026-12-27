@@ -1,0 +1,1060 @@
+import type { AcademyLesson } from '../types/chess';
+
+export const ACADEMY_LESSONS: AcademyLesson[] = [
+  // =========================================================================
+  // 1. PEMBUKAAN (OPENING)
+  // =========================================================================
+  {
+    id: 'opening-principles',
+    category: 'opening',
+    level: 'Dasar',
+    order: 1,
+    title: '3 Prinsip Emas Pembukaan',
+    subtitle: 'Kendali pusat, pengembangan cepat, dan keamanan raja',
+    estimatedMinutes: 6,
+    summary:
+      'Sebagian besar kekalahan di tingkat pemula terjadi dalam 10 langkah pertama bukan karena kurang hafal teori, melainkan karena melanggar prinsip dasar pembukaan. Kuasai tiga pilar ini sebelum menghafal jalur panjang.',
+    keyPrinciples: [
+      'Kuasai pusat papan (d4, e4, d5, e5) dengan pion dan perwira ringan agar ruang gerak lebih luas.',
+      'Kembangkan Kuda dan Gajah dengan cepat menuju petak aktif; hindari menggerakkan perwira yang sama dua kali tanpa alasan taktis.',
+      'Segera rokade untuk mengamankan Raja sekaligus menghubungkan kedua Benteng.',
+      'Jangan keluarkan Menteri terlalu dini karena mudah menjadi sasaran perwira lawan sambil kehilangan tempo.',
+    ],
+    commonMistakes: [
+      'Mendorong terlalu banyak pion sayap (a3, h3, f6) sebelum perwira keluar.',
+      'Mengejar jebakan murahan (seperti Scholar\'s Mate) yang justru membuat Menteri terkejar.',
+      'Menunda rokade saat pusat papan mulai terbuka.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'e2e4',
+        san: 'e4',
+        explanation: 'Putih langsung menempati pusat e4, mengontrol d5, serta membuka jalur bagi Gajah f1 dan Menteri d1.',
+        arrows: [{ from: 'e4', to: 'd5', color: 'green' }],
+      },
+      {
+        uci: 'e7e5',
+        san: 'e5',
+        explanation: 'Hitam membalas secara simetris untuk merebut bagian pusat yang setara.',
+        arrows: [{ from: 'e5', to: 'd4', color: 'blue' }],
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Pengembangan Kuda ke petak paling alami: mengontrol pusat d4 dan e5 sekaligus menyerang pion e5 dengan tempo.',
+        arrows: [{ from: 'f3', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'b8c6',
+        san: 'Nc6',
+        explanation: 'Hitam melindungi pion e5 sekaligus mengembangkan perwira ringan (bukan dengan f6 yang melemahkan raja!).',
+        arrows: [{ from: 'c6', to: 'e5', color: 'blue' }],
+      },
+      {
+        uci: 'f1c4',
+        san: 'Bc4',
+        explanation: 'Gajah berkembang aktif membidik petak paling lemah di kamp Hitam, yaitu f7 (hanya dijaga oleh Raja).',
+        arrows: [{ from: 'c4', to: 'f7', color: 'amber' }],
+      },
+      {
+        uci: 'f8c5',
+        san: 'Bc5',
+        explanation: 'Hitam ikut mengembangkan Gajah menuju diagonal aktif dan membuka jalur rokade.',
+      },
+      {
+        uci: 'e1g1',
+        san: 'O-O',
+        explanation: 'Raja Putih segera aman di sudut papan dan Benteng f1 siap aktif menuju file pusat.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Hitam menyelesaikan pengembangan sayap raja dan menyerang balik pion e4.',
+      },
+      {
+        uci: 'd2d3',
+        san: 'd3',
+        explanation: 'Pion d3 melindungi e4 dengan solid sambil membuka diagonal untuk Gajah gelap c1.',
+      },
+      {
+        uci: 'e8g8',
+        san: 'O-O',
+        explanation: 'Kedua pihak selesai mengamankan raja. Inilah bentuk pembukaan yang sehat dan siap masuk middlegame.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-opening-damiano',
+        title: 'Hukum Pelanggaran Pion f6 (Damiano)',
+        prompt: 'Hitam baru saja bermain 2...f6?? alih-alih Nc6, melemahkan diagonal e8-h5. Temukan taktik hukuman untuk Putih!',
+        fen: 'rnbqkbnr/pppp2pp/5p2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3',
+        playerColor: 'w',
+        solutionUci: ['f3e5', 'f6e5', 'd1h5', 'g7g6', 'h5e5'],
+        hint: 'Pion f6 sebenarnya tidak benar-benar menjaga e5 karena diagonal h5-e8 terbuka lebar. Pertimbangkan pengorbanan Kuda!',
+        successExplanation:
+          'Tepat! 3.Nxe5! menghukum 2...f6 secara telak. Jika Hitam menerima kuda dengan fxe5, 4.Qh5+ g6 5.Qxe5+ melakukan garpu terhadap Raja e8 dan Benteng h8.',
+        arrowsOnHint: [{ from: 'f3', to: 'e5', color: 'green' }],
+      },
+      {
+        id: 'drill-opening-scholars',
+        title: 'Menangkis Serangan Menteri Dini',
+        prompt: 'Putih mencoba jebakan Scholar\'s Mate (ancaman Qxf7#). Tangkis ancaman skakmat sambil merebut tempo pengembangan!',
+        fen: 'r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3',
+        playerColor: 'b',
+        solutionUci: ['g7g6', 'h5f3', 'g8f6'],
+        hint: 'Usir Menteri Putih di h5 sambil menutup jalur diagonal menuju f7, lalu blokir ancaman di file-f dengan Kuda.',
+        successExplanation:
+          'Sempurna! 3...g6! mengusir Menteri dengan tempo, dan setelah 4.Qf3, langkah 4...Nf6! memblokir skakmat sekaligus mengembangkan Kuda. Hitam kini unggul pengembangan.',
+        arrowsOnHint: [{ from: 'g7', to: 'g6', color: 'green' }],
+      },
+    ],
+  },
+  {
+    id: 'opening-italian',
+    category: 'opening',
+    level: 'Menengah',
+    order: 2,
+    title: 'Pembukaan Italia & Serangan Fried Liver',
+    subtitle: 'Menyerang titik lemah f7 dan cara bertahan yang akurat',
+    estimatedMinutes: 8,
+    summary:
+      'Pembukaan Italia (1.e4 e5 2.Nf3 Nc6 3.Bc4) adalah sekolah terbaik untuk memahami serangan langsung ke titik f7 sekaligus permainan strategis klasik. Di jalur Two Knights (3...Nf6 4.Ng5), satu kesalahan kecil berujung kehancuran fatal.',
+    keyPrinciples: [
+      'Petak f7 (atau f2 untuk Putih) adalah target paling rentan di awal permainan karena hanya dijaga Raja.',
+      'Saat diserang 4.Ng5, Hitam WAJIB memotong diagonal Gajah c4 dengan 4...d5!.',
+      'Setelah 5.exd5, jangan makan kembali dengan 5...Nxd5?? karena membuka pengorbanan mematikan 6.Nxf7! (Fried Liver).',
+      'Respons akurat Hitam adalah 5...Na5! (Pertahanan Polerio) untuk mengganggu Gajah c4 dan merebut inisiatif.',
+    ],
+    commonMistakes: [
+      'Memainkan 5...Nxd5?? melawan Ng5 dan jatuh langsung ke Fried Liver Attack.',
+      'Menghabiskan tempo dengan h6 terlalu awal tanpa memperhatikan pusat.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      { uci: 'e2e4', san: 'e4', explanation: 'Putih membuka pusat.' },
+      { uci: 'e7e5', san: 'e5', explanation: 'Hitam membalas di pusat.' },
+      { uci: 'g1f3', san: 'Nf3', explanation: 'Mengembangkan Kuda dan menyerang e5.' },
+      { uci: 'b8c6', san: 'Nc6', explanation: 'Melindungi pion e5.' },
+      { uci: 'f1c4', san: 'Bc4', explanation: 'Pembukaan Italia: Gajah menargetkan f7.' },
+      { uci: 'g8f6', san: 'Nf6', explanation: 'Pertahanan Dua Kuda: Hitam langsung menyerang balik pion e4.' },
+      {
+        uci: 'f3g5',
+        san: 'Ng5',
+        explanation: 'Putih langsung mengincar f7 dengan dua perwira (Bc4 + Ng5). Ancaman nyata!',
+        arrows: [
+          { from: 'g5', to: 'f7', color: 'red' },
+          { from: 'c4', to: 'f7', color: 'red' },
+        ],
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5',
+        explanation: 'Satu-satunya cara sehat bertahan: memblokir diagonal Gajah c4 ke f7.',
+        arrows: [{ from: 'd7', to: 'd5', color: 'green' }],
+      },
+      { uci: 'e4d5', san: 'exd5', explanation: 'Putih merebut pion pusat dan menyerang Kuda c6.' },
+      {
+        uci: 'c6a5',
+        san: 'Na5!',
+        explanation: 'Kunci teori tingkat menengah: hindari Nxd5?? dan langsung serang Gajah c4 dengan tempo!',
+        arrows: [{ from: 'a5', to: 'c4', color: 'green' }],
+      },
+      { uci: 'c4b5', san: 'Bb5+', explanation: 'Putih membalas dengan skak untuk mempertahankan struktur.' },
+      { uci: 'c7c6', san: 'c6', explanation: 'Hitam menutup skak dan memaksa pembongkaran struktur pion.' },
+      { uci: 'd5c6', san: 'dxc6', explanation: 'Putih mengambil pion kedua.' },
+      {
+        uci: 'b7c6',
+        san: 'bxc6',
+        explanation: 'Hitam mengorbankan satu pion namun mendapat pasangan perwira sangat aktif dan inisiatif kuat.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-italian-fried-liver',
+        title: 'Eksekusi Fried Liver Attack',
+        prompt: 'Hitam baru saja blunder dengan 5...Nxd5??. Luncurkan pengorbanan klasik yang memaksa Raja Hitam keluar ke lapangan terbuka!',
+        fen: 'r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6',
+        playerColor: 'w',
+        solutionUci: ['g5f7', 'e8f7', 'd1f3'],
+        hint: 'Korbankan Kuda di f7 untuk menarik Raja keluar, lalu gunakan Menteri untuk skak sambil menyerang Kuda d5 yang terpaku.',
+        successExplanation:
+          'Brilian! 6.Nxf7! Kxf7 7.Qf3+! menyerang Raja sekaligus Kuda d5 yang tidak bisa bergerak karena terpaku ke Raja. Hitam berada dalam tekanan luar biasa.',
+        arrowsOnHint: [
+          { from: 'g5', to: 'f7', color: 'green' },
+          { from: 'd1', to: 'f3', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-italian-polerio',
+        title: 'Bertahan Akurat Melawan 4.Ng5',
+        prompt: 'Putih baru saja bermain 5.exd5. Jangan jatuh ke jebakan Fried Liver (5...Nxd5??). Temukan langkah balasan terbaik Hitam!',
+        fen: 'r1bqkb1r/ppp2ppp/2n2n2/3Pp1N1/2B5/8/PPPP1PPP/RNBQK2R b KQkq - 0 5',
+        playerColor: 'b',
+        solutionUci: ['c6a5'],
+        hint: 'Alih-alih merebut d5 dengan Kuda f6, pindahkan Kuda yang sedang diserang untuk menekan Gajah Putih di c4.',
+        successExplanation:
+          'Akurat! 5...Na5! adalah jalur utama para master untuk menetralisir serangan Ng5 dan membalikkan inisiatif.',
+        arrowsOnHint: [{ from: 'c6', to: 'a5', color: 'green' }],
+      },
+    ],
+  },
+  {
+    id: 'opening-queens-gambit',
+    category: 'opening',
+    level: 'Menengah',
+    order: 3,
+    title: 'Gambit Menteri (1.d4 d5 2.c4)',
+    subtitle: 'Menguasai pusat strategis dan memahami jebakan klasiknya',
+    estimatedMinutes: 8,
+    summary:
+      'Berbeda dari 1.e4 yang tajam secara taktis sejak dini, Gambit Menteri adalah fondasi permainan posisional. Putih menukar pion sayap c4 untuk menyingkirkan pion pusat Hitam d5.',
+    keyPrinciples: [
+      'Gambit Menteri bukan pengorbanan sejati: jika Hitam memakan 2...dxc4, Putih mudah merebutnya kembali.',
+      'Jika Hitam mencoba mempertahankan pion c4 dengan ...b5, sayap menterinya akan runtuh secara taktis.',
+      'Di Gambit Menteri Ditolak (2...e6), perhatikan paku Bg5 terhadap Kuda f6 serta ancaman balasan taktis di pusat d5.',
+    ],
+    commonMistakes: [
+      'Berusaha mati-matian mempertahankan pion c4 setelah 2...dxc4 dengan 3...b5?.',
+      'Terburu-buru mengambil pion d5 (Nxd5??) tanpa menghitung apakah Kuda f6 benar-benar terpaku.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      { uci: 'd2d4', san: 'd4', explanation: 'Pion d4 langsung terlindungi oleh Menteri dan mengontrol e5 serta c5.' },
+      { uci: 'd7d5', san: 'd5', explanation: 'Hitam menghentikan dorongan e4 Putih secara langsung.' },
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Gambit Menteri: Putih menekan pusat d5 menggunakan pion sayap.',
+        arrows: [{ from: 'c4', to: 'd5', color: 'green' }],
+      },
+      { uci: 'e7e6', san: 'e6', explanation: 'Gambit Menteri Ditolak (QGD): Hitam menjaga d5 dengan kokoh.' },
+      { uci: 'b1c3', san: 'Nc3', explanation: 'Menambah tekanan terhadap petak pusat d5 dan e4.' },
+      { uci: 'g8f6', san: 'Nf6', explanation: 'Hitam mengembangkan Kuda dan memperkuat d5.' },
+      {
+        uci: 'c1g5',
+        san: 'Bg5',
+        explanation: 'Putih memaku Kuda f6 (penjaga utama d5) ke Menteri Hitam.',
+        arrows: [{ from: 'g5', to: 'd8', color: 'amber' }],
+      },
+      { uci: 'f8e7', san: 'Be7', explanation: 'Hitam melepaskan paku dan membuka jalan rokade.' },
+      { uci: 'e2e3', san: 'e3', explanation: 'Memperkuat d4 dan membuka diagonal Gajah f1 untuk merebut c4 bila perlu.' },
+      { uci: 'e8g8', san: 'O-O', explanation: 'Hitam mengamankan Raja.' },
+      { uci: 'g1f3', san: 'Nf3', explanation: 'Pengembangan alami menuju pusat.' },
+      { uci: 'b8d7', san: 'Nbd7', explanation: 'Hitam siap menantang pusat Putih nantinya dengan c5 atau c6.' },
+    ],
+    drills: [
+      {
+        id: 'drill-qga-trap',
+        title: 'Menghukum Keserakahan di QGA',
+        prompt: 'Hitam mencoba mempertahankan pion c4 dengan ...b5 dan ...c6, lalu memakan cxb5??. Temukan langkah Putih yang memenangkan materi di sayap menteri!',
+        fen: 'rnbqkbnr/p3pppp/8/1p6/2pP4/4P3/1P3PPP/RNBQKBNR w KQkq - 0 6',
+        playerColor: 'w',
+        solutionUci: ['d1f3'],
+        hint: 'Lihat diagonal panjang a8-h1 yang terbuka lebar setelah pion b7 dan c7 bergerak!',
+        successExplanation:
+          'Tepat sasaran! 6.Qf3! menyerang Benteng a8 secara langsung. Hitam tidak bisa menyelamatkan Benteng tanpa kehilangan Kuda (6...Nc6 7.Qxc6+ Bd7 8.Qf3).',
+        arrowsOnHint: [
+          { from: 'd1', to: 'f3', color: 'green' },
+          { from: 'f3', to: 'a8', color: 'red' },
+        ],
+      },
+      {
+        id: 'drill-qgd-elephant',
+        title: 'Jebakan Gajah (Elephant Trap) di QGD',
+        prompt: 'Putih serakah memakan 6.Nxd5?? mengira Kuda Hitam di f6 terpaku ke Menteri d8. Buktikan perhitungan Putih salah total!',
+        fen: 'r1bqkb1r/pppn1ppp/5n2/3N2B1/3P4/8/PP2PPPP/R2QKBNR b KQkq - 0 6',
+        playerColor: 'b',
+        solutionUci: ['f6d5', 'g5d8', 'f8b4', 'd1d2', 'b4d2'],
+        hint: 'Abaikan ancaman terhadap Menteri d8! Setelah memakan Kuda d5, lihat skak mematikan dari Gajah f8.',
+        successExplanation:
+          'Luar biasa! Setelah 6...Nxd5! 7.Bxd8 Bb4+! 8.Qd2 Bxd2+ 9.Kxd2 Kxd8, Hitam merebut kembali Menteri dan unggul satu perwira penuh!',
+        arrowsOnHint: [
+          { from: 'f6', to: 'd5', color: 'green' },
+          { from: 'f8', to: 'b4', color: 'amber' },
+        ],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 2. TAKTIK (TACTICS)
+  // =========================================================================
+  {
+    id: 'tactics-fork',
+    category: 'tactics',
+    level: 'Dasar',
+    order: 4,
+    title: 'Garpu (Fork) & Serangan Ganda',
+    subtitle: 'Menyerang dua target sekaligus untuk memaksa keuntungan materi',
+    estimatedMinutes: 7,
+    summary:
+      'Garpu adalah motif taktik paling sering muncul di semua level. Satu buah menyerang dua atau lebih target lawan secara bersamaan sehingga lawan hanya mampu menyelamatkan salah satunya.',
+    keyPrinciples: [
+      'Kuda adalah raja garpu karena pola geraknya tidak bisa diblokir dan tidak terancam oleh perwira yang diserangnya.',
+      'Garpu dengan pion sangat mematikan karena pion berharga paling rendah sehingga pertukaran hampir pasti menguntungkan.',
+      'Selalu periksa apakah garpu bisa dipersiapkan lewat "pengorbanan penarik" (attraction) yang memaksa buah lawan masuk ke petak garpu.',
+    ],
+    commonMistakes: [
+      'Lupa memeriksa apakah lawan punya langkah antara (intermezzo / skak) untuk kabur dari garpu.',
+      'Menempatkan Raja dan Benteng atau Menteri di warna petak yang sama, mengundang garpu Kuda.',
+    ],
+    demoStartFen: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 6 5',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'f3e5',
+        san: 'Nxe5!',
+        explanation: 'Trik Garpu Pusat (Center Fork Trick): Putih mengorbankan Kuda sementara untuk memancing Kuda c6 ke petak e5.',
+        arrows: [{ from: 'f3', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'c6e5',
+        san: 'Nxe5',
+        explanation: 'Jika Hitam memakan kembali, kini Gajah c5 dan Kuda e5 berdiri sejajar di baris ke-5.',
+      },
+      {
+        uci: 'd2d4',
+        san: 'd4!',
+        explanation: 'Garpu Pion! Pion d4 menyerang Gajah c5 sekaligus Kuda e5. Putih merebut kembali perwiranya dengan kendali pusat mutlak.',
+        arrows: [
+          { from: 'd4', to: 'c5', color: 'red' },
+          { from: 'd4', to: 'e5', color: 'red' },
+        ],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-fork-royal',
+        title: 'Garpu Kuda di Petak c7',
+        prompt: 'Raja Hitam masih tertinggal di pusat e8 dan petak c7 tidak terjaga. Temukan garpu Kuda yang memenangkan Benteng!',
+        fen: 'r3k2r/ppp2ppp/2n2n2/3Np1q1/2B1P3/8/PPPP1PPP/R1BQK2R w KQkq - 0 8',
+        playerColor: 'w',
+        solutionUci: ['d5c7', 'e8e7', 'c7a8'],
+        hint: 'Periksa petak c7: melompat ke sana dengan Kuda d5 akan langsung memberi skak sekaligus mengincar sudut papan.',
+        successExplanation:
+          'Tepat! 1.Nxc7+ melakukan garpu terhadap Raja e8 dan Benteng a8. Karena skak wajib direspons, Putih bebas memakan Benteng di a8.',
+        arrowsOnHint: [
+          { from: 'd5', to: 'c7', color: 'green' },
+          { from: 'c7', to: 'a8', color: 'red' },
+        ],
+      },
+      {
+        id: 'drill-fork-center-trick',
+        title: 'Eksekusi Center Fork Trick',
+        prompt: 'Gajah Hitam di c5 tidak terlindungi. Gunakan pengorbanan sementara untuk menciptakan garpu pion di pusat!',
+        fen: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 6 5',
+        playerColor: 'w',
+        solutionUci: ['f3e5', 'c6e5', 'd2d4'],
+        hint: 'Tarik Kuda c6 ke petak e5 terlebih dahulu agar sejajar dengan Gajah c5, baru dorong pion d4.',
+        successExplanation:
+          'Bagus! Taktik 1.Nxe5! Nxe5 2.d4! menghancurkan pusat Hitam dan menjadi senjata wajib saat menghadapi Pembukaan Empat Kuda/Italia.',
+        arrowsOnHint: [{ from: 'f3', to: 'e5', color: 'green' }],
+      },
+    ],
+  },
+  {
+    id: 'tactics-pin-skewer',
+    category: 'tactics',
+    level: 'Dasar',
+    order: 5,
+    title: 'Paku (Pin) & Tusuk Sate (Skewer)',
+    subtitle: 'Melumpuhkan perwira lawan dan menembus barisan berharga',
+    estimatedMinutes: 7,
+    summary:
+      'Paku dan Tusuk Sate sama-sama memanfaatkan perwira jarak jauh (Gajah, Benteng, Menteri) pada satu garis lurus. Bedanya: pada Pin buah yang lebih murah ada di depan; pada Skewer buah yang lebih mahal ada di depan.',
+    keyPrinciples: [
+      'Pin Absolut (ke Raja) melumpuhkan perwira 100% secara aturan. Buah yang terpaku kehilangan kekuatan membela petak lain.',
+      'Prinsip emas terhadap buah terpaku: tambahkan terus penyerang, terutama dengan pion atau perwira bernilai lebih rendah.',
+      'Skewer memaksa Raja atau Menteri menghindar sehingga perwira bernilai tinggi di belakangnya jatuh gratis.',
+    ],
+    commonMistakes: [
+      'Terburu-buru menukar perwira pemaku alih-alih mempertahankan tekanan dan menambah penyerang.',
+      'Menempatkan Raja dan Benteng pada diagonal atau baris yang sama di fase endgame.',
+    ],
+    demoStartFen: 'r2qkb1r/ppp2ppp/2np1n2/4p1B1/2B1P3/2N2N2/PPP2PPP/R2QK2R w KQkq - 0 6',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'c3d5',
+        san: 'Nd5!',
+        explanation: 'Kuda f6 sedang terpaku ke Menteri d8 oleh Gajah g5. Putih menerapkan prinsip: tambah penyerang pada buah yang terpaku!',
+        arrows: [
+          { from: 'g5', to: 'd8', color: 'amber' },
+          { from: 'd5', to: 'f6', color: 'green' },
+        ],
+      },
+      {
+        uci: 'f8e7',
+        san: 'Be7',
+        explanation: 'Hitam terpaksa melepaskan paku agar tidak rusak struktur sayap rajanya.',
+      },
+      {
+        uci: 'd5e7',
+        san: 'Nxe7',
+        explanation: 'Putih merebut pasangan Gajah Hitam dan meninggalkan posisi Hitam lemah di petak gelap.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-pin-absolute',
+        title: 'Paku Absolut Memenangkan Menteri',
+        prompt: 'Menteri Hitam berada di file yang sama dengan Rajanya di e8. Temukan langkah paku absolut yang mengunci Menteri Hitam!',
+        fen: '4k3/ppp2ppp/8/4q3/1B6/8/PPP2PPP/3R2K1 w - - 0 1',
+        playerColor: 'w',
+        solutionUci: ['d1e1'],
+        hint: 'Gajah Putih di b4 menjaga petak e1 secara diagonal. Manfaatkan file-e!',
+        successExplanation:
+          'Tepat! 1.Re1! memaku Menteri e5 secara absolut ke Raja e8. Karena Gajah b4 melindungi Benteng e1, Hitam terpaksa menukar Menterinya dengan Benteng.',
+        arrowsOnHint: [
+          { from: 'd1', to: 'e1', color: 'green' },
+          { from: 'b4', to: 'e1', color: 'blue' },
+        ],
+      },
+      {
+        id: 'drill-skewer-bishop',
+        title: 'Tusuk Sate Diagonal',
+        prompt: 'Raja Hitam dan Bentengnya berdiri di diagonal yang sama. Temukan langkah Tusuk Sate (Skewer) untuk merebut Benteng!',
+        fen: '6r1/pp5p/4k3/8/8/8/PP4PP/3B2K1 w - - 0 1',
+        playerColor: 'w',
+        solutionUci: ['d1b3', 'e6f6', 'b3g8'],
+        hint: 'Cari petak bagi Gajah d1 untuk memberi skak pada Raja e6 sambil menembus ke g8.',
+        successExplanation:
+          'Sempurna! 1.Bb3+! menusuk Raja e6 sekaligus Benteng g8. Saat Raja minggir, Benteng g8 jatuh gratis.',
+        arrowsOnHint: [
+          { from: 'd1', to: 'b3', color: 'green' },
+          { from: 'b3', to: 'g8', color: 'red' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'tactics-mate-patterns',
+    category: 'tactics',
+    level: 'Menengah',
+    order: 6,
+    title: 'Pola Skakmat Wajib: Back Rank & Smothered Mate',
+    subtitle: 'Mengenali motif eksekusi paksa yang sering membalikkan keadaan',
+    estimatedMinutes: 9,
+    summary:
+      'Pemain tingkat mahir tidak menghitung semua variasi dari nol; mereka mengenali pola skakmat secara instan. Back Rank Mate (skakmat baris belakang) dan Smothered Mate (skakmat tercekik) adalah dua pola paling terkenal dalam sejarah catur.',
+    keyPrinciples: [
+      'Back Rank Mate terjadi saat Raja terkurung oleh tiga pion pelindungnya sendiri tanpa "lubang napas" (luft).',
+      'Gunakan teknik Pengalihan (Deflection) untuk menarik pembela baris belakang agar meninggalkan tugasnya.',
+      'Smothered Mate (Philidor\'s Legacy) mengombinasikan skak ganda (Double Check) dengan pengorbanan Menteri untuk mencekik Raja dengan perwiranya sendiri.',
+    ],
+    commonMistakes: [
+      'Melupakan bahaya baris belakang di middlegame/endgame saat Benteng meninggalkan baris 1/8.',
+      'Tidak memeriksa langkah skak ganda yang membuat lawan mustahil memakan perwira penyerang.',
+    ],
+    demoStartFen: 'r4rk1/ppp2Npp/8/3Q4/8/8/PPP2PPP/6K1 w - - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'f7h6',
+        san: 'Nh6++!',
+        explanation: 'Skak Ganda (Double Check)! Kuda h6 dan Menteri d5 bersamaan menyerang Raja g8. Hitam tidak bisa memakan Kuda dengan pion g7!',
+        arrows: [
+          { from: 'd5', to: 'g8', color: 'red' },
+          { from: 'h6', to: 'g8', color: 'green' },
+        ],
+      },
+      {
+        uci: 'g8h8',
+        san: 'Kh8',
+        explanation: 'Satu-satunya langkah legal Hitam adalah mundur ke pojok h8.',
+      },
+      {
+        uci: 'd5g8',
+        san: 'Qg8+!!',
+        explanation: 'Pengorbanan Menteri legendaris! Raja h8 tidak boleh memakan Menteri karena dijaga Kuda h6.',
+        arrows: [
+          { from: 'd5', to: 'g8', color: 'green' },
+          { from: 'h6', to: 'g8', color: 'blue' },
+        ],
+      },
+      {
+        uci: 'f8g8',
+        san: 'Rxg8',
+        explanation: 'Hitam dipaksa menutup ruang pelarian Rajanya sendiri dengan Benteng.',
+      },
+      {
+        uci: 'h6f7',
+        san: 'Nf7#!!',
+        explanation: 'Skakmat Tercekik (Smothered Mate)! Raja Hitam mati total terkurung oleh buahnya sendiri.',
+        arrows: [{ from: 'f7', to: 'h8', color: 'red' }],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-mate-backrank',
+        title: 'Pengalihan & Back Rank Mate',
+        prompt: 'Benteng Hitam di e8 terbebani tugas menjaga Menteri e7 sekaligus baris belakang. Temukan langkah paksa Putih!',
+        fen: '4r1k1/4qppp/8/8/8/8/5PPP/3QR1K1 w - - 0 1',
+        playerColor: 'w',
+        solutionUci: ['e1e7', 'e8e7', 'd1d8', 'e7e8', 'd8e8'],
+        hint: 'Jika Benteng e8 meninggalkan baris ke-8, Menteri Putih bisa langsung menyerbu d8.',
+        successExplanation:
+          'Eksekusi sempurna! 1.Rxe7! mengalihkan Benteng e8 (jika tidak dimakan, Hitam kalah Menteri). Setelah 1...Rxe7 2.Qd8+ Re8 3.Qxe8# terjadi Back Rank Mate.',
+        arrowsOnHint: [{ from: 'e1', to: 'e7', color: 'green' }],
+      },
+      {
+        id: 'drill-mate-smothered',
+        title: 'Eksekusi Smothered Mate (Philidor\'s Legacy)',
+        prompt: 'Praktikkan sendiri kombinasi skak ganda dan pengorbanan Menteri untuk skakmat dalam 3 langkah!',
+        fen: '5rk1/5Npp/8/8/2Q5/8/5PPP/6K1 w - - 0 1',
+        playerColor: 'w',
+        solutionUci: ['f7h6', 'g8h8', 'c4g8', 'f8g8', 'h6f7'],
+        hint: 'Mulai dengan skak ganda (Nh6++!), lalu korbankan Menteri tepat di depan Raja (Qg8+!).',
+        successExplanation:
+          'Luar biasa! Kamu baru saja mengeksekusi salah satu pola skakmat paling ikonik dalam catur: 1.Nh6++ Kh8 2.Qg8+! Rxg8 3.Nf7#.',
+        arrowsOnHint: [{ from: 'f7', to: 'h6', color: 'green' }],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 3. STRATEGI MIDDLEGAME (STRATEGY)
+  // =========================================================================
+  {
+    id: 'strategy-outposts',
+    category: 'strategy',
+    level: 'Menengah',
+    order: 7,
+    title: 'Pos Terdepan (Outpost) & Perwira Baik vs Buruk',
+    subtitle: 'Mendominasi papan lewat keunggulan strategis jangka panjang',
+    estimatedMinutes: 8,
+    summary:
+      'Ketika tidak ada taktik langsung, pemain mahir menang lewat strategi. Pos Terdepan (Outpost) adalah petak di wilayah lawan (biasanya baris ke-5 atau ke-6) yang tidak bisa lagi diusir oleh pion lawan dan terlindungi oleh pion kita.',
+    keyPrinciples: [
+      'Kuda di pos terdepan pusat (seperti d5 atau e5) sering bernilai setara Benteng karena melumpuhkan seluruh kamp lawan.',
+      'Singkirkan terlebih dahulu perwira lawan yang mengontrol petak outpost sebelum menanamkan Kuda di sana.',
+      'Gajah Buruk adalah Gajah yang terhalang oleh pion-pionnya sendiri di warna petak yang sama. Tukarkan Gajah burukmu dan pertahankan Kuda kuatmu.',
+    ],
+    commonMistakes: [
+      'Menukar Kuda dominan di pusat dengan Gajah lawan yang pasif.',
+      'Mendorong pion sembarangan hingga menciptakan "lubang" permanen (hole) di petak depan pion sendiri.',
+    ],
+    demoStartFen: 'r2q1rk1/pp2bppp/2np1n2/4p3/4P3/2N2N2/PPPB1PPP/R2Q1RK1 w - - 0 10',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'd2g5',
+        san: 'Bg5',
+        explanation: 'Petak d5 adalah "lubang" permanen Hitam karena pion c dan e sudah tidak bisa menjaganya. Kuda f6 adalah penjaga terakhir petak d5.',
+        arrows: [
+          { from: 'g5', to: 'f6', color: 'amber' },
+          { from: 'c3', to: 'd5', color: 'green' },
+        ],
+      },
+      {
+        uci: 'h7h6',
+        san: 'h6',
+        explanation: 'Hitam mengusir Gajah g5, memberi alasan ideal bagi Putih untuk menyingkirkan penjaga d5.',
+      },
+      {
+        uci: 'g5f6',
+        san: 'Bxf6',
+        explanation: 'Langkah strategis klasik: Putih rela menukar Gajah demi memusnahkan pengawal petak d5.',
+      },
+      {
+        uci: 'e7f6',
+        san: 'Bxf6',
+        explanation: 'Gajah Hitam kini tidak lagi mengontrol d5.',
+      },
+      {
+        uci: 'c3d5',
+        san: 'Nd5!',
+        explanation: 'Kuda mendarat di pos terdepan d5! Tidak ada pion Hitam yang bisa mengusirnya, sementara Kuda ini menekan seluruh sayap raja dan pusat.',
+        arrows: [
+          { from: 'd5', to: 'f6', color: 'green' },
+          { from: 'd5', to: 'b6', color: 'green' },
+        ],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-strategy-outpost-setup',
+        title: 'Singkirkan Penjaga Pos Terdepan',
+        prompt: 'Petak d5 adalah pos terdepan impian bagi Kuda Putih di c3, tetapi Kuda Hitam di f6 masih mengawalnya. Eksekusi rencana 2 langkah strategis Putih!',
+        fen: 'r2q1rk1/pp2bpp1/2np1n1p/4p1B1/4P3/2N2N2/PPP2PPP/R2Q1RK1 w - - 0 11',
+        playerColor: 'w',
+        solutionUci: ['g5f6', 'e7f6', 'c3d5'],
+        hint: 'Tukar Gajah g5 dengan Kuda f6 terlebih dahulu, lalu segera tempati d5.',
+        successExplanation:
+          'Sangat strategis! Dengan 1.Bxf6 Bxf6 2.Nd5!, Putih mendapatkan Kuda monster permanen di d5 menghadapi Gajah Hitam yang terbentur pion d6/e5.',
+        arrowsOnHint: [{ from: 'g5', to: 'f6', color: 'green' }],
+      },
+      {
+        id: 'drill-strategy-good-knight',
+        title: 'Kunci Gajah Buruk Lawan',
+        prompt: 'Gajah Hitam di c8 terkunci di belakang pion petak terang (d6, e5). Putih punya Kuda kuat. Tempatkan Kuda Putih di pos terdepan absolut d5 untuk mendominasi total!',
+        fen: '2b2rk1/pp3ppp/3p4/4p3/4P3/2N2P2/PPP3PP/3R2K1 w - - 0 18',
+        playerColor: 'w',
+        solutionUci: ['c3d5'],
+        hint: 'Pion Hitam tidak bisa lagi menjaga petak d5 dan d6 adalah pion mundur (backward pawn) yang lemah.',
+        successExplanation:
+          'Tepat! 1.Nd5! menguasai pusat, mengancam garpu Ne7+, dan membuat Gajah c8 nyaris tidak punya petak aktif.',
+        arrowsOnHint: [{ from: 'c3', to: 'd5', color: 'green' }],
+      },
+    ],
+  },
+  {
+    id: 'strategy-open-files',
+    category: 'strategy',
+    level: 'Lanjutan',
+    order: 8,
+    title: 'File Terbuka & Benteng di Baris ke-7',
+    subtitle: 'Menguasai jalur lalu lintas Benteng dan melumpuhkan lawan',
+    estimatedMinutes: 8,
+    summary:
+      'Benteng tidak berguna jika terkurung di belakang pion sendiri. Rencana strategis klasik middlegame adalah merebut file terbuka, menggandakan Benteng, lalu menembus baris ke-7 ("Pigs on the 7th") untuk menyapu pion dasar lawan.',
+    keyPrinciples: [
+      'File terbuka = kolom tanpa pion putih maupun hitam. Letakkan Benteng di sana sebelum lawan melakukannya.',
+      'Gandakan kedua Benteng (atau Benteng + Menteri) di file terbuka agar dominasi tidak bisa ditantang.',
+      'Benteng di baris ke-7 (atau ke-2 untuk Hitam) bernilai sangat besar karena menyerang pangkal pion sekaligus memotong Raja lawan di baris belakang.',
+    ],
+    commonMistakes: [
+      'Membiarkan Benteng pasif di a1/h1 sementara lawan menguasai satu-satunya file terbuka.',
+      'Menukar semua Benteng tanpa tujuan saat sedang menguasai satu-satunya file terbuka.',
+    ],
+    demoStartFen: 'r4rk1/pp3ppp/2p5/8/8/2P2P2/PP4PP/3RR1K1 w - - 0 20',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'd1d7',
+        san: 'Rd7!',
+        explanation: 'Putih langsung menginvasi baris ke-7 lewat file-d terbuka, mengincar pion b7 sekaligus mengurung Raja Hitam di baris belakang.',
+        arrows: [
+          { from: 'd1', to: 'd7', color: 'green' },
+          { from: 'd7', to: 'b7', color: 'amber' },
+        ],
+      },
+      {
+        uci: 'a8b8',
+        san: 'Rab8',
+        explanation: 'Benteng Hitam dipaksa menjadi penjaga pasif semata-mata demi menyelamatkan pion b7.',
+      },
+      {
+        uci: 'e1e7',
+        san: 'Ree7!',
+        explanation: '"Pigs on the 7th"! Kedua Benteng Putih kini berduet di baris ke-7, saling melindungi sambil menekan f7 dan b7 secara bersamaan.',
+        arrows: [
+          { from: 'e1', to: 'e7', color: 'green' },
+          { from: 'e7', to: 'f7', color: 'red' },
+        ],
+      },
+      {
+        uci: 'a7a5',
+        san: 'a5',
+        explanation: 'Hitam kehabisan langkah aktif; Benteng f8 pun terikat menjaga f7.',
+      },
+      {
+        uci: 'd7b7',
+        san: 'Rxb7!',
+        explanation: 'Putih memanen pion b7! Setelah Rxb7 Rxb7, Putih unggul 1 pion bersih dengan Benteng tetap mendominasi baris ke-7.',
+        arrows: [{ from: 'd7', to: 'b7', color: 'green' }],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-openfile-7th',
+        title: 'Invasi Baris ke-7 (Pigs on the 7th)',
+        prompt: 'Putih sudah menguasai file-d terbuka sementara Benteng Hitam pasif. Terobos langsung ke baris ke-7 untuk melancarkan ancaman ganda!',
+        fen: 'r5k1/pp3ppp/2p5/8/8/2P2P2/PP4PP/3R2K1 w - - 0 22',
+        playerColor: 'w',
+        solutionUci: ['d1d7'],
+        hint: 'Letakkan Benteng di baris ke-7 agar langsung membidik pion b7 sekaligus mengurung Raja Hitam di baris ke-8.',
+        successExplanation:
+          'Akurat! 1.Rd7! menempatkan Benteng di baris paling aktif: menyerang pion b7, membatasi Raja Hitam, dan memaksa Benteng a8 menjadi penjaga pasif di b8.',
+        arrowsOnHint: [
+          { from: 'd1', to: 'd7', color: 'green' },
+          { from: 'd7', to: 'b7', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-openfile-double',
+        title: 'Ganda Benteng di Baris ke-7',
+        prompt: 'Satu Benteng Putih sudah berada di baris ke-7 (d7). Masukkan Benteng kedua ke baris ke-7 dengan ancaman mematikan ke f7 dan g7!',
+        fen: '1r4k1/p2R1ppp/2p5/8/8/2P2P2/PP4PP/4R1K1 w - - 0 25',
+        playerColor: 'w',
+        solutionUci: ['e1e7'],
+        hint: 'Gandakan kedua Benteng di baris ke-7 untuk menghancurkan benteng pion f7 Hitam.',
+        successExplanation:
+          'Dominasi mutlak! Dua Benteng di baris ke-7 ("Pigs on the 7th": Rd7 + Re7) menciptakan serangan tak terbendung terhadap f7 dan a7.',
+        arrowsOnHint: [
+          { from: 'e1', to: 'e7', color: 'green' },
+          { from: 'e7', to: 'f7', color: 'red' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'strategy-pawn-structure',
+    category: 'strategy',
+    level: 'Lanjutan',
+    order: 9,
+    title: 'Struktur Pion & Terobosan Pion Lolos',
+    subtitle: 'Membaca kelemahan pion dan menciptakan pion promosi paksa',
+    estimatedMinutes: 9,
+    summary:
+      'Philidor berkata, "Pion adalah jiwa dari catur." Pion tidak bisa berjalan mundur, sehingga setiap dorongan mengubah karakter posisi secara permanen. Memahami pion terisolasi (IQP), pion lolos (passed pawn), dan terobosan pion (breakthrough) adalah syarat naik ke level lanjut.',
+    keyPrinciples: [
+      'Pion Lolos (Passed Pawn) tidak lagi terhalang oleh pion lawan di kolomnya maupun kolom sebelahnya. Ia adalah aset emas terutama di endgame.',
+      'Untuk melumpuhkan Pion Terisolasi lawan (IQP), blokade petak tepat di depannya menggunakan Kuda.',
+      'Terobosan 3 vs 3 pion (Pawn Breakthrough): korbankan pion tengah terlebih dahulu untuk menyingkirkan penjaga dan meloloskan satu pion menjadi Menteri.',
+    ],
+    commonMistakes: [
+      'Membiarkan pion lolos lawan melaju tanpa blokade di petak depannya.',
+      'Menganggap formasi 3 pion vs 3 pion di endgame raja+pion selalu remis.',
+    ],
+    demoStartFen: '8/5ppp/8/5PPP/8/1k6/8/1K6 w - - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'g5g6',
+        san: 'g6!',
+        explanation: 'Terobosan Pion Klasik (3 vs 3 Breakthrough): Putih mengorbankan pion tengah terlebih dahulu!',
+        arrows: [{ from: 'g5', to: 'g6', color: 'green' }],
+      },
+      {
+        uci: 'h7g6',
+        san: 'hxg6',
+        explanation: 'Jika Hitam memakan dengan hxg6 (atau fxg6), struktur pertahanannya pecah.',
+      },
+      {
+        uci: 'f5f6',
+        san: 'f6!',
+        explanation: 'Pengorbanan kedua! Pion f6 memaksa pion g7 keluar jalur agar pion h5 bisa promosi.',
+        arrows: [
+          { from: 'f5', to: 'f6', color: 'green' },
+          { from: 'h5', to: 'h8', color: 'amber' },
+        ],
+      },
+      {
+        uci: 'g7f6',
+        san: 'gxf6',
+        explanation: 'Hitam terpaksa memakan pion f6 (jika tidak, fxg7 langsung menang).',
+      },
+      {
+        uci: 'h5h6',
+        san: 'h6!',
+        explanation: 'Pion h kini melenggang bebas menuju h8 tanpa bisa dikejar Raja Hitam (Raja di h2 tertahan terlalu jauh!).',
+        arrows: [{ from: 'h6', to: 'h8', color: 'green' }],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-pawn-breakthrough',
+        title: 'Terobosan Pion 3 vs 3 di Sayap Menteri',
+        prompt: 'Kedua Raja berada jauh di sisi kanan papan. Eksekusi terobosan pion 3 vs 3 di sayap menteri untuk menciptakan pion lolos tak terhentikan!',
+        fen: '8/ppp5/8/PPP5/8/6k1/8/6K1 w - - 0 1',
+        playerColor: 'w',
+        solutionUci: ['b5b6', 'a7b6', 'c5c6', 'b7c6', 'a5a6'],
+        hint: 'Dorong pion tengah (b6!) terlebih dahulu. Setelah a7xb6, korbankan pion sisi yang berlawanan (c6!) agar pion a bisa lolos.',
+        successExplanation:
+          'Brilian! 1.b6! axb6 2.c6! bxc6 3.a6! (dan simetris jika 1...cxb6 2.a6!). Pola terobosan 3 vs 3 ini wajib melekat di naluri setiap pemain catur.',
+        arrowsOnHint: [{ from: 'b5', to: 'b6', color: 'green' }],
+      },
+      {
+        id: 'drill-pawn-blockade-iqp',
+        title: 'Blokade Pion Terisolasi (IQP)',
+        prompt: 'Hitam memiliki Pion Terisolasi di d5 (tidak ada pion c atau e untuk melindunginya). Terapkan prinsip Nimzowitsch: blokade petak tepat di depan pion terisolasi dengan Kuda!',
+        fen: 'r2q1rk1/pp3ppp/2n2n2/3p4/8/2N2NP1/PP2PPBP/R2Q1RK1 w - - 0 12',
+        playerColor: 'w',
+        solutionUci: ['f3d4'],
+        hint: 'Petak tepat di depan pion d5 adalah d4. Kuda di d4 menghentikan laju d5 dan tidak akan pernah bisa diusir oleh pion Hitam.',
+        successExplanation:
+          'Tepat! 1.Nd4! memblokade pion terisolasi d5 secara permanen. Setelah blokade mapan, Putih tinggal menumpuk serangan ke d5 dengan Rd1, Qb3, dan Bg2.',
+        arrowsOnHint: [{ from: 'f3', to: 'd4', color: 'green' }],
+      },
+    ],
+  },
+
+  // =========================================================================
+  // 4. ENDGAME MENUJU MAHIR (ENDGAME)
+  // =========================================================================
+  {
+    id: 'endgame-opposition',
+    category: 'endgame',
+    level: 'Menengah',
+    order: 10,
+    title: 'Oposisi Raja & Petak Kunci (Key Squares)',
+    subtitle: 'Fondasi mutlak semua endgame pion',
+    estimatedMinutes: 9,
+    summary:
+      'Tanpa memahami Oposisi dan Petak Kunci, kamu akan sering membuang kemenangan mudah menjadi remis atau kalah pada posisi yang seharusnya remis. Aturan utamanya: di endgame Raja+Pion vs Raja, Raja harus berjalan DI DEPAN pion.',
+    keyPrinciples: [
+      'Oposisi Langsung terjadi saat kedua Raja berhadapan terpisah tepat 1 petak (misal e4 dan e6). Pihak yang TIDAK sedang melangkah memegang oposisi (menguntungkan).',
+      'Aturan Petak Kunci: untuk pion di baris 2 sampai 4, petak kunci adalah 3 petak yang berjarak 2 baris di depannya. Jika Rajamu mencapai salah satu petak kunci, kamu MENANG paksa.',
+      'Untuk pion di baris ke-5, petak kunci cukup 1 baris di depannya (3 petak di baris ke-6).',
+      'Saat bertahan, selalu berdiri tepat di depan pion lawan dan ambil Oposisi Langsung begitu Raja lawan maju.',
+    ],
+    commonMistakes: [
+      'Mendorong pion terlebih dahulu (misal e5+) alih-alih memajukan Raja ke baris ke-6 untuk merebut petak kunci.',
+      'Mundur ke samping yang salah saat bertahan sehingga menyerahkan oposisi kepada lawan.',
+    ],
+    demoStartFen: '4k3/8/8/4K3/4P3/8/8/8 w - - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'e5d6',
+        san: 'Kd6!',
+        explanation: 'Putih langsung menginjak salah satu Petak Kunci (d6, e6, f6) di baris ke-6. Karena Raja di depan pion, kemenangan kini 100% pasti!',
+        arrows: [{ from: 'e5', to: 'd6', color: 'green' }],
+      },
+      {
+        uci: 'e8d8',
+        san: 'Kd8',
+        explanation: 'Hitam mencoba menghalangi dengan mengambil oposisi sementara.',
+      },
+      {
+        uci: 'e4e5',
+        san: 'e5',
+        explanation: 'Sekarang Putih punya langkah tunggu dengan pion! Ini memaksa Hitam menyerahkan oposisi.',
+        arrows: [{ from: 'e4', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'd8e8',
+        san: 'Ke8',
+        explanation: 'Hitam terpaksa mundur.',
+      },
+      {
+        uci: 'd6e6',
+        san: 'Ke6',
+        explanation: 'Putih merebut oposisi di baris ke-6!',
+      },
+      {
+        uci: 'e8f8',
+        san: 'Kf8',
+        explanation: 'Hitam terpaksa minggir ke kanan.',
+      },
+      {
+        uci: 'e6d7',
+        san: 'Kd7!',
+        explanation: 'Raja Putih mengawal penuh jalur promosi e7-e8. Pion e5 kini bebas menjadi Menteri!',
+        arrows: [{ from: 'e5', to: 'e8', color: 'amber' }],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-endgame-keysquare',
+        title: 'Kuasai Petak Kunci Baris ke-6',
+        prompt: 'Jangan terburu-buru mendorong pion e5! Bawa Raja Putih ke petak kunci di baris ke-6 agar promosi pion terjamin.',
+        fen: '5k2/8/8/4K3/4P3/8/8/8 w - - 0 1',
+        playerColor: 'w',
+        solutionUci: ['e5f6', 'f8e8', 'e4e5'],
+        acceptedFirstMovesUci: ['e5f6', 'e5d6'],
+        hint: 'Raja Putih harus segera menginjak baris ke-6 (Kf6! mengambil oposisi langsung, atau Kd6!).',
+        successExplanation:
+          'Tepat! Dengan Kf6! (langsung menguasai petak kunci sekaligus oposisi) lalu e5, Putih mengawal petak promosi e8 tanpa bisa digagalkan.',
+        arrowsOnHint: [{ from: 'e5', to: 'f6', color: 'green' }],
+      },
+      {
+        id: 'drill-endgame-hold-opposition',
+        title: 'Bertahan Remis dengan Oposisi Langsung',
+        prompt: 'Kamu memegang Hitam dan kalah 1 pion. Putih baru saja memajukan Raja ke e4. Temukan satu-satunya langkah Raja Hitam yang menjaga oposisi dan menahan remis!',
+        fen: '8/8/3k4/8/4K3/4P3/8/8 b - - 0 1',
+        playerColor: 'b',
+        solutionUci: ['d6e6'],
+        hint: 'Berdirilah tepat berhadapan dengan Raja Putih dengan jarak 1 petak kosong di antara kalian (Oposisi Langsung).',
+        successExplanation:
+          'Sempurna! 1...Ke6! mengambil oposisi langsung. Setiap kali Raja Putih geser ke d4/f4, Hitam cukup ikut ke d6/f6 sehingga Putih tidak pernah bisa menembus petak kunci.',
+        arrowsOnHint: [{ from: 'd6', to: 'e6', color: 'green' }],
+      },
+    ],
+  },
+  {
+    id: 'endgame-rook-philidor',
+    category: 'endgame',
+    level: 'Lanjutan',
+    order: 11,
+    title: 'Posisi Philidor: Pertahanan Endgame Benteng',
+    subtitle: 'Teknik wajib menahan remis saat kalah 1 pion di endgame Benteng',
+    estimatedMinutes: 9,
+    summary:
+      'Endgame Benteng adalah endgame paling sering muncul dalam pertandingan kompetitif. Posisi Philidor (1777) mengajarkan metode sederhana dan 100% akurat untuk menahan remis melawan pion ekstra.',
+    keyPrinciples: [
+      'Langkah 1 (Pertahanan Pasif Aktif di Baris ke-6/ke-3): Tempatkan Bentengmu di baris ke-6 (atau baris ke-3 saat memegang Putih) untuk memblokir Raja lawan agar tidak pernah bisa maju ke depan pionnya.',
+      'Tunggu dengan sabar di baris ke-6 selama lawan belum mendorong pionnya ke baris ke-6.',
+      'Langkah 2 (Skak dari Belakang): Begitu pion lawan maju ke baris ke-6 (menghilangkan tempat berlindung Rajanya), segera turunkan Bentengmu ke baris paling belakang (baris 1/8) dan beri skak terus-menerus dari belakang!',
+    ],
+    commonMistakes: [
+      'Menurunkan Benteng ke baris belakang terlalu dini SEBELUM pion lawan maju ke baris ke-6 (Raja lawan akan langsung berlindung di depan pion!).',
+      'Membiarkan Benteng terjebak pasif di baris ke-8 tanpa memberi skak dari belakang.',
+    ],
+    demoStartFen: '4k3/R7/8/4PK2/8/8/8/1r6 b - - 0 1',
+    demoOrientation: 'b',
+    demoSteps: [
+      {
+        uci: 'b1b6',
+        san: 'Rb6!',
+        explanation: 'Langkah kunci Philidor #1: Benteng Hitam memotong baris ke-6! Raja Putih kini mustahil maju ke e6/f6/d6.',
+        arrows: [{ from: 'b6', to: 'f6', color: 'green' }],
+      },
+      {
+        uci: 'e5e6',
+        san: 'e6',
+        explanation: 'Karena Rajanya terblokir, satu-satunya usaha Putih untuk maju adalah mendorong pion ke e6.',
+      },
+      {
+        uci: 'b6b1',
+        san: 'Rb1!',
+        explanation: 'Langkah kunci Philidor #2: Begitu pion mencapai baris ke-6, SEGERA tarik Benteng ke baris paling belakang (jarak jauh)!',
+        arrows: [{ from: 'b6', to: 'b1', color: 'green' }],
+      },
+      {
+        uci: 'f5f6',
+        san: 'Kf6',
+        explanation: 'Putih mengancam skakmat Ra8# atau promosi pion.',
+      },
+      {
+        uci: 'b1f1',
+        san: 'Rf1+',
+        explanation: 'Skak tanpa henti dari belakang! Raja Putih tidak lagi punya tempat berlindung di depan pion e6. Posisi ini remis paksa.',
+        arrows: [{ from: 'f1', to: 'f6', color: 'blue' }],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-philidor-barrier',
+        title: 'Philidor Tahap 1: Tembok Baris ke-6',
+        prompt: 'Hitam kalah 1 pion. Cegah Raja Putih menembus ke baris ke-6 menggunakan langkah kunci pertama Posisi Philidor!',
+        fen: '4k3/R7/8/4PK2/8/8/8/2r5 b - - 0 1',
+        playerColor: 'b',
+        solutionUci: ['c1c6'],
+        hint: 'Pindahkan Benteng Hitam ke baris ke-6 untuk membuat tembok pembatas bagi Raja Putih.',
+        successExplanation:
+          'Akurat! 1...Rc6! melarang Raja Putih menginjak baris ke-6. Putih tidak punya cara menang selain mendorong e6.',
+        arrowsOnHint: [{ from: 'c1', to: 'c6', color: 'green' }],
+      },
+      {
+        id: 'drill-philidor-backrank',
+        title: 'Philidor Tahap 2: Turun ke Baris ke-1',
+        prompt: 'Putih baru saja mendorong pionnya ke e6. Kini Raja Putih tidak lagi punya tameng di depan pion! Eksekusi tahap kedua Philidor.',
+        fen: '4k3/R7/2r1P3/5K2/8/8/8/8 b - - 0 2',
+        playerColor: 'b',
+        solutionUci: ['c6c1', 'f5f6', 'c1f1'],
+        hint: 'Tarik Benteng sejauh mungkin ke baris ke-1 (Rc1!) agar siap melancarkan hujan skak dari belakang.',
+        successExplanation:
+          'Brilian! 1...Rc1! 2.Kf6 Rf1+! mengunci remis dengan skak beruntun dari jarak jauh. Jika Raja mendekati Benteng, kamu tinggal mengincar pion e6.',
+        arrowsOnHint: [{ from: 'c6', to: 'c1', color: 'green' }],
+      },
+    ],
+  },
+  {
+    id: 'endgame-rook-lucena',
+    category: 'endgame',
+    level: 'Mahir',
+    order: 12,
+    title: 'Posisi Lucena: Teknik "Membangun Jembatan"',
+    subtitle: 'Teknik kemenangan tertinggi di endgame Benteng (Building a Bridge)',
+    estimatedMinutes: 10,
+    summary:
+      'Jika Philidor adalah seni bertahan, maka Posisi Lucena adalah seni MENANG saat pionmu sudah mencapai baris ke-7 dengan Raja berada tepat di depannya dan Raja lawan terpotong minimal 1 kolom. Kunci kemenangannya adalah membangun "jembatan" dengan Benteng di baris ke-4.',
+    keyPrinciples: [
+      'Syarat Lucena: pion di baris ke-7 (bukan pion pinggir a/h), Rajamu di petak promosi, dan Raja lawan terpotong dari pion.',
+      'Langkah 1: Usir Raja lawan satu kolom lebih jauh lagi dengan skak Benteng (misal Rf1+ atau Re1+).',
+      'Langkah 2 ("Membangun Jembatan"): Pindahkan Bentengmu ke baris ke-4 (misal Rf4!). Tujuannya bukan menyerang sekarang, melainkan siap memblokir skak vertikal Benteng lawan ketika Rajamu keluar dari e8.',
+      'Langkah 3: Keluarkan Raja melalui sisi yang aman (Kd7-c6-c5 atau Kf7-g6-g5) lalu tutup skak terakhir dengan Benteng di baris ke-4.',
+    ],
+    commonMistakes: [
+      'Langsung mengeluarkan Raja tanpa membangun jembatan di baris ke-4, sehingga lawan bebas memberi skak vertikal tanpa henti.',
+      'Menempatkan Benteng jembatan di baris ke-5 (terlalu tinggi: Raja lawan bisa langsung menyerang Benteng!) atau baris ke-3 (terlalu rendah).',
+    ],
+    demoStartFen: '3K4/3P1k2/8/8/8/8/4r3/2R5 w - - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'c1f1',
+        san: 'Rf1+!',
+        explanation: 'Langkah Lucena #1: Dorong Raja Hitam menjauh satu kolom lagi dari pion d7!',
+        arrows: [{ from: 'c1', to: 'f1', color: 'green' }],
+      },
+      {
+        uci: 'f7g7',
+        san: 'Kg7',
+        explanation: 'Raja Hitam terpaksa menjauh ke file-g (ke e6 tidak mungkin karena d7/Kd8).',
+      },
+      {
+        uci: 'f1f4',
+        san: 'Rf4!!',
+        explanation: 'Membangun Jembatan di baris ke-4! Baris ke-4 adalah ketinggian sempurna: jauh dari jangkauan Raja Hitam namun cukup tinggi untuk melindungi Raja Putih nanti.',
+        arrows: [{ from: 'f1', to: 'f4', color: 'green' }],
+      },
+      {
+        uci: 'e2d2',
+        san: 'Rd2',
+        explanation: 'Hitam bersiap memberi skak dari belakang begitu Raja Putih keluar.',
+      },
+      {
+        uci: 'd8c7',
+        san: 'Kc7',
+        explanation: 'Raja Putih keluar untuk membuka petak promosi d8.',
+      },
+      {
+        uci: 'd2c2',
+        san: 'Rc2+',
+        explanation: 'Hitam melancarkan skak vertikal.',
+      },
+      {
+        uci: 'c7d6',
+        san: 'Kd6',
+        explanation: 'Raja Putih turun mendekati jembatan baris ke-4.',
+      },
+      {
+        uci: 'c2d2',
+        san: 'Rd2+',
+        explanation: 'Skak lagi dari belakang.',
+      },
+      {
+        uci: 'd6c5',
+        san: 'Kc5',
+        explanation: 'Satu langkah lagi mencapai perisai jembatan!',
+      },
+      {
+        uci: 'd2c2',
+        san: 'Rc2+',
+        explanation: 'Skak terakhir yang bisa diberikan Hitam.',
+      },
+      {
+        uci: 'f4c4',
+        san: 'Rc4!',
+        explanation: 'Jembatan selesai! Benteng c4 menutup skak sekaligus memaksa pertukaran Benteng. Pion d7 dijamin promosi menjadi Menteri!',
+        arrows: [
+          { from: 'f4', to: 'c4', color: 'green' },
+          { from: 'd7', to: 'd8', color: 'amber' },
+        ],
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-lucena-bridge',
+        title: 'Lucena: Bangun Jembatan di Baris ke-4',
+        prompt: 'Raja Hitam sudah terdorong jauh ke g7. Sebelum mengeluarkan Raja Putih dari d8, siapkan langkah ikonik "Membangun Jembatan" dengan Benteng!',
+        fen: '3K4/3P2k1/8/8/8/8/4r3/5R2 w - - 0 2',
+        playerColor: 'w',
+        solutionUci: ['f1f4'],
+        hint: 'Angkat Benteng ke baris ke-4 agar nantinya dapat menutup skak vertikal Benteng Hitam di kolom c/d.',
+        successExplanation:
+          'Level Master! 1.Rf4!! membangun jembatan sempurna di baris ke-4. Setelah Kc7-d6-c5, Benteng tinggal menutup di c4.',
+        arrowsOnHint: [{ from: 'f1', to: 'f4', color: 'green' }],
+      },
+      {
+        id: 'drill-lucena-close',
+        title: 'Lucena: Tutup Jembatan & Promosi',
+        prompt: 'Raja Putih sudah turun ke c5 dan Hitam baru saja memberi skak Rc2+. Selesaikan teknik Lucena untuk mengamankan promosi d8=Q!',
+        fen: '8/3P2k1/8/2K5/5R2/8/2r5/8 w - - 0 6',
+        playerColor: 'w',
+        solutionUci: ['f4c4'],
+        hint: 'Gunakan Benteng jembatanmu di baris ke-4 untuk memblokir skak di kolom-c!',
+        successExplanation:
+          'Sempurna! 1.Rc4! mengakhiri seluruh skak Hitam. Jika Hitam menukar Benteng, Rxc4 Kxc4 dan pion d7 melenggang bebas ke d8=Q.',
+        arrowsOnHint: [{ from: 'f4', to: 'c4', color: 'green' }],
+      },
+    ],
+  },
+];
