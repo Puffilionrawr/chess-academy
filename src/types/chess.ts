@@ -109,6 +109,11 @@ export interface BoardArrow {
   opacity?: number;
 }
 
+export interface BoardSquareHighlight {
+  square: string;
+  color: 'green' | 'red' | 'amber' | 'blue';
+}
+
 export interface DifficultyPreset {
   id: string;
   name: string;
@@ -123,6 +128,36 @@ export type CoachMode = 'realtime' | 'exam';
 
 export type GeminiModelId = 'gemini-helium' | 'gemini-3.5-flash-lite' | 'gemini-4-neon';
 
+export type EngineVariant = 'sf19-nnue' | 'sf10-fast';
+
+export interface TokenUsageDelta {
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+}
+
+export interface ModelUsageBucket {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+}
+
+export interface GeminiUsageStats {
+  totalRequests: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalThoughtTokens: number;
+  totalTokens: number;
+  todayDate: string;
+  todayRequests: number;
+  todayTokens: number;
+  byModel: Record<GeminiModelId, ModelUsageBucket>;
+  lastUpdatedIso: string | null;
+}
+
 export interface AppSettings {
   geminiApiKey: string;
   geminiModel: GeminiModelId;
@@ -131,7 +166,9 @@ export interface AppSettings {
   showEvalBar: boolean;
   showBestMoveArrow: boolean;
   soundEnabled: boolean;
+  coachVoiceEnabled: boolean;
   boardTheme: 'emerald' | 'walnut' | 'slate';
+  engineVariant: EngineVariant;
 }
 
 export interface SavedGameSummary {

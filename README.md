@@ -1,26 +1,31 @@
-# Karsa Catur | Pelatih Stockfish WASM & Akademi AI
+# Karsa Catur | Pelatih Stockfish 19 NNUE & Akademi AI
 
-Aplikasi web latihan catur mandiri (tanpa multiplayer) yang dirancang untuk belajar catur terstruktur dari tingkat dasar hingga mahir.
+Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terstruktur dari tingkat dasar hingga mahir.
 
-## Arsitektur Utama
+**Live Demo**: https://puffilionrawr.github.io/chess-academy/
+
+## Arsitektur & Fitur Utama
 
 1. **Dual-Worker Stockfish WebAssembly (`public/stockfish/` + `src/services/stockfishEngine.ts`)**
-   - Berjalan 100% lokal di browser tanpa server eksternal dan tanpa header `SharedArrayBuffer`/COOP-COEP.
-   - **Opponent Worker**: menjalankan Stockfish dengan preset level dari Pemula (~850 Elo) hingga Grandmaster (~2800 Elo).
-   - **Analyzer Worker**: selalu berjalan pada kekuatan penuh (`Skill Level 20`, MultiPV 3) untuk menghitung evaluasi centipawn/mate, variasi terbaik, dan klasifikasi langkah (*Book, Brilian, Terbaik, Sangat Bagus, Bagus, Kurang Akurat, Kesalahan, Blunder*).
+   - Mendukung dua varian engine single-threaded yang bisa diganti langsung dari Pengaturan (tanpa server dan tanpa header COOP/COEP):
+     - **Stockfish 19 Lite NNUE** (`1,87 MB`, default, evaluasi jaringan saraf modern)
+     - **Stockfish 10 Cepat** (`558 KB`, fallback ringan untuk perangkat lama)
+   - **Opponent Worker**: memainkan lawan dari Pemula (~850 Elo) hingga Grandmaster (~2800 Elo).
+   - **Analyzer Worker**: selalu berjalan pada `Skill Level 20` (`MultiPV 3`) untuk evaluasi, klasifikasi langkah, dan panah rekomendasi.
 
-2. **Hybrid AI Coach (`src/services/tacticalAnalyzer.ts` + `src/services/geminiCoach.ts`)**
-   - Setiap langkah diverifikasi secara deterministik memakai `chess.js` dan Stockfish terlebih dahulu (mendeteksi buah menggantung, ancaman skakmat, pembukaan ECO, fase permainan, dan perubahan kendali pusat).
-   - Data fakta terverifikasi tersebut kemudian dikirim ke **Google Gemini API** (`@google/genai` Interactions API, default `gemini-helium`) agar penjelasan bahasa alaminya bebas halusinasi taktis.
-   - Tetap berfungsi penuh dalam mode offline jika API key belum diisi.
+2. **Hybrid AI Coach + Pelacak Token Lokal + Suara Coach (`src/services/geminiCoach.ts` + `src/utils/coachSpeech.ts`)**
+   - Fakta papan diekstrak secara deterministik (`chess.js` + Stockfish) sebelum dikirim ke **Google Gemini API** (`@google/genai` Interactions API) agar bebas halusinasi taktis.
+   - Pelacak lokal pemakaian API (request harian, total token input/output/thinking per model) tercatat otomatis dari `interaction.usage`.
+   - **Suara Coach (Web Speech API)** opsional dengan penerjemah notasi catur (`Nf3` -> *"Kuda ke f3"*, `O-O` -> *"rokade pendek"*).
 
-3. **Mode Latihan vs Mode Ujian + Review Pasca-Pertandingan**
-   - **Mode Latihan**: evaluasi, panah rekomendasi, dan analisis pelatih tampil langsung di setiap langkah, dilengkapi tombol Mundur (Undo) dan Petunjuk.
-   - **Mode Ujian**: seluruh indikator disembunyikan saat bermain agar melatih kalkulasi mandiri, lalu terbuka penuh bersama Grafik Keunggulan (*Advantage Chart*) dan akurasi saat Review.
+3. **Alat Latihan Interaktif, Grafik Scrubbing, & Tema UI Dinamis**
+   - **Panah & Sorotan Klik-Kanan** di papan (tahan klik-kanan dan geser seperti Chess.com; tahan Shift/Ctrl/Alt untuk variasi warna).
+   - **Drag Scrubbing Grafik Keunggulan**: tekan dan geser pada grafik evaluasi pasca-pertandingan untuk menelusuri seluruh posisi papan secara real-time tanpa membebani antrean engine.
+   - **Tema Papan + Palet UI Dinamis**: Turnamen Hijau, Kayu Klasik, dan Modern Biru menyelaraskan warna papan sekaligus seluruh antarmuka.
 
-4. **Akademi Interaktif (`src/data/curriculum.ts` + `src/components/AcademyView.tsx`)**
-   - 12 modul terstruktur (Pembukaan, Taktik, Strategi Middlegame, Endgame termasuk Oposisi, Posisi Philidor, dan Posisi Lucena).
-   - 85 langkah demonstrasi papan + 24 latihan praktik interaktif yang diverifikasi legalitasnya.
+4. **Akademi Interaktif (16 Modul / 32 Latihan) + Opening Explorer Lichess**
+   - 16 modul terkurasi (Pembukaan, Taktik, Strategi Middlegame, Endgame termasuk Oposisi, Philidor, dan Lucena) dengan 139 langkah demonstrasi dan 32 latihan praktik terverifikasi.
+   - **Opening Explorer** terhubung ke API publik Lichess (`masters` & klub `1600–2500`) dengan fallback buku lokal offline, evaluasi Stockfish langsung, dan tombol **"Latih Posisi Ini vs Stockfish"**.
 
 ## Menjalankan Secara Lokal
 
@@ -28,8 +33,6 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) yang dirancang untuk bela
 npm install
 npm run dev
 ```
-
-Buka `http://localhost:5173` di browser desktop atau perangkat lain di jaringan lokal.
 
 ## Verifikasi Kurikulum & Build
 

@@ -44,9 +44,9 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
     <div className="space-y-6">
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+        <div className="ui-surface border rounded-2xl p-4">
           <div className="text-xs text-slate-400 flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+            <TrendingUp className="w-3.5 h-3.5 text-accent" />
             Rata-Rata Akurasi
           </div>
           <div className="text-2xl font-extrabold font-mono text-white mt-1">
@@ -55,18 +55,18 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
           <div className="text-[11px] text-slate-500 mt-0.5">Dari {games.length} partai tersimpan</div>
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+        <div className="ui-surface border rounded-2xl p-4">
           <div className="text-xs text-slate-400 flex items-center gap-1.5">
             <Award className="w-3.5 h-3.5 text-cyan-400" />
             Langkah Terbaik / Brilian
           </div>
-          <div className="text-2xl font-extrabold font-mono text-emerald-400 mt-1">
+          <div className="text-2xl font-extrabold font-mono text-accent mt-1">
             {totalBestAndBrilliant}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">Total blunder tercatat: {totalBlunders}</div>
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+        <div className="ui-surface border rounded-2xl p-4">
           <div className="text-xs text-slate-400 flex items-center gap-1.5">
             <BookOpen className="w-3.5 h-3.5 text-amber-400" />
             Latihan Akademi
@@ -79,7 +79,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
+        <div className="ui-surface border rounded-2xl p-4 flex flex-col justify-between">
           <div className="text-xs text-slate-400">Fokus Latihan Berikutnya</div>
           <div className="text-xs text-slate-200 mt-1 leading-relaxed">
             {totalBlunders > games.length * 2 && games.length > 0
@@ -91,7 +91,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
           <button
             type="button"
             onClick={academyProgress.solvedDrillIds.length < totalDrills ? onGoToAcademy : onGoToPlay}
-            className="mt-2 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 text-left"
+            className="mt-2 text-[11px] font-semibold text-accent hover:opacity-80 text-left"
           >
             Buka latihan →
           </button>
@@ -99,7 +99,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
       </div>
 
       {/* Saved Games List */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden">
+      <div className="ui-surface border rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-white">Riwayat Partai & Review Pasca-Pertandingan</h2>
@@ -177,7 +177,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenReview(game)}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="px-3.5 py-2 rounded-xl btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <PlayCircle className="w-4 h-4" />
                       Buka Review

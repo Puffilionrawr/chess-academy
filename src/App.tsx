@@ -8,6 +8,7 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Cpu,
   Eye,
   EyeOff,
@@ -41,6 +42,7 @@ import type {
   DifficultyPreset,
   EngineAnalysis,
   EngineScore,
+  EngineVariant,
   MoveClassification,
   MoveRecord,
   PieceColor,
@@ -58,6 +60,7 @@ import {
   scoreToSideCp,
   scoreToSideWinPct,
 } from './utils/chessHelpers';
+import { speakCoachText, stopCoachSpeech } from './utils/coachSpeech';
 import {
   type AcademyProgress,
   deleteSavedGame,
@@ -73,12 +76,13 @@ import { AdvantageChart } from './components/AdvantageChart';
 import { ChessBoard } from './components/ChessBoard';
 import { CoachPanel } from './components/CoachPanel';
 import { EvalBar } from './components/EvalBar';
+import { OpeningExplorerView } from './components/OpeningExplorerView';
 import { ReviewHistoryView } from './components/ReviewHistoryView';
 import { SettingsModal } from './components/SettingsModal';
 
 const START_FEN = new Chess().fen();
 
-type NavTab = 'play' | 'academy' | 'history';
+type NavTab = 'play' | 'academy' | 'explorer' | 'history';
 
 function emptyClassificationCounts(): Record<MoveClassification, number> {
   return {
@@ -129,9 +133,11 @@ export function App() {
   const [savedGames, setSavedGames] = useState<SavedGameSummary[]>(() => loadSavedGames());
   const [academyProgress, setAcademyProgress] = useState<AcademyProgress>(() => loadAcademyProgress());
 
-  // Engine readiness
+  // Engine readiness & variant state (#4)
   const [engineStatus, setEngineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [activeEngineName, setActiveEngineName] = useState<string>('Stockfish');
+  const [activeEngineVariant, setActiveEngineVariant] = useState<EngineVariant>(settings.engineVariant);
 
   // Active game setup
   const [difficulty, setDifficulty] = useState<DifficultyPreset>(DIFFICULTY_PRESETS[2]); // Klub 1450 default
@@ -140,7 +146,7 @@ export function App() {
 
   // Game state
   const [moves, setMoves] = useState<MoveRecord[]>([]);
-  const [viewPly, setViewPly] = useState<number>(0); // 0 = startpos, N = after moves[N-1]
+  const [viewPly, setViewPly] = useState<number>(0);
   const [focusedMovePly, setFocusedMovePly] = useState<number | null>(null);
   const [isBotThinking, setIsBotThinking] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -165,6 +171,7 @@ export function App() {
   const movesRef = useRef<MoveRecord[]>([]);
   const settingsRef = useRef<AppSettings>(settings);
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
+  const bootVariantInitializedRef = useRef<boolean>(false);
 
   useEffect(() => {
     movesRef.current = moves;
@@ -175,24 +182,46 @@ export function App() {
     saveSettings(settings);
   }, [settings]);
 
-  // Initialize Stockfish WebAssembly workers on mount
+  // Dynamic UI theme synced to boardTheme (#7)
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.boardTheme;
+  }, [settings.boardTheme]);
+
+  // Initialize or hot-switch Stockfish WebAssembly workers (#4)
   useEffect(() => {
     let active = true;
-    stockfishService
-      .ensureReady()
-      .then(async () => {
+    const isInitialBoot = !bootVariantInitializedRef.current;
+    bootVariantInitializedRef.current = true;
+
+    setEngineStatus('loading');
+    setEngineError(null);
+    preMoveAnalysisCacheRef.current.clear();
+
+    const bootPromise = isInitialBoot
+      ? stockfishService.ensureReady(settings.engineVariant)
+      : stockfishService.switchVariant(settings.engineVariant);
+
+    bootPromise
+      .then(async ({ activeVariant, engineName }) => {
         if (!active) return;
+        setActiveEngineVariant(activeVariant);
+        setActiveEngineName(engineName);
         setEngineStatus('ready');
-        // Pre-analyze initial starting position
+
+        const targetFen =
+          movesRef.current.length > 0
+            ? movesRef.current[movesRef.current.length - 1].fenAfter
+            : START_FEN;
+
         setIsAnalyzing(true);
         try {
-          const initial = await stockfishService.analyzePosition(START_FEN, {
+          const initial = await stockfishService.analyzePosition(targetFen, {
             depth: 12,
             multiPv: 3,
             moveTimeMs: 650,
           });
           if (!active) return;
-          preMoveAnalysisCacheRef.current.set(START_FEN, initial);
+          preMoveAnalysisCacheRef.current.set(targetFen, initial);
           setLiveAnalysis(initial);
         } finally {
           if (active) setIsAnalyzing(false);
@@ -207,7 +236,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [settings.engineVariant]);
 
   // Keyboard navigation for moves (Left/Right arrow)
   useEffect(() => {
@@ -235,7 +264,6 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab]);
 
-  // Derived board state at `viewPly`
   const currentLiveFen = moves.length > 0 ? moves[moves.length - 1].fenAfter : START_FEN;
   const displayedFen = viewPly === 0 ? START_FEN : moves[viewPly - 1]?.fenAfter ?? currentLiveFen;
   const isViewingLatest = viewPly === moves.length;
@@ -258,21 +286,18 @@ export function App() {
     [sanHistoryUpToView]
   );
 
-  // Selected move shown in CoachPanel
   const selectedCoachMove = useMemo(() => {
     if (moves.length === 0) return null;
     if (focusedMovePly !== null) {
       const found = moves.find((m) => m.ply === focusedMovePly);
       if (found) return found;
     }
-    // Default to latest player move so user always sees critique of their own move
     for (let i = moves.length - 1; i >= 0; i--) {
       if (moves[i].isPlayerMove) return moves[i];
     }
     return moves[moves.length - 1];
   }, [moves, focusedMovePly]);
 
-  // Evaluation bar score
   const evalBarScore: EngineScore = useMemo(() => {
     if (viewPly === 0) return { cp: 20, mate: null };
     const m = moves[viewPly - 1];
@@ -280,7 +305,6 @@ export function App() {
     return liveAnalysis?.score ?? { cp: 0, mate: null };
   }, [viewPly, moves, liveAnalysis]);
 
-  // Accuracy & breakdown for player moves
   const playerStats = useMemo(() => {
     const counts = emptyClassificationCounts();
     const losses: number[] = [];
@@ -296,9 +320,14 @@ export function App() {
     };
   }, [moves]);
 
-  // Persist finished/reviewed game to localStorage
   const persistGame = useCallback(
-    (finalMoves: MoveRecord[], result: SavedGameSummary['result'], reason: string, pColor: PieceColor, diff: DifficultyPreset) => {
+    (
+      finalMoves: MoveRecord[],
+      result: SavedGameSummary['result'],
+      reason: string,
+      pColor: PieceColor,
+      diff: DifficultyPreset
+    ) => {
       if (finalMoves.length === 0) return;
       const counts = emptyClassificationCounts();
       const losses: number[] = [];
@@ -327,7 +356,6 @@ export function App() {
     []
   );
 
-  // Trigger Gemini explanation for a specific MoveRecord
   const requestGeminiForMove = useCallback(async (record: MoveRecord, sessionNonce?: number) => {
     const activeSettings = settingsRef.current;
     if (!activeSettings.geminiApiKey.trim()) return;
@@ -350,6 +378,9 @@ export function App() {
           m.ply === record.ply ? { ...m, aiCoach: text, aiLoading: false, aiError: undefined } : m
         )
       );
+      if (settingsRef.current.coachVoiceEnabled && settingsRef.current.coachMode === 'realtime') {
+        speakCoachText(text);
+      }
     } catch (err) {
       if (sessionNonce !== undefined && sessionNonceRef.current !== sessionNonce) return;
       const msg = err instanceof Error ? err.message : 'Gagal memuat penjelasan Gemini.';
@@ -361,7 +392,6 @@ export function App() {
     }
   }, []);
 
-  // Pre-analyze a position on the Analyzer worker so hints, MultiPV, and next move eval are instant
   const preAnalyzePosition = useCallback(async (fen: string, sessionNonce: number) => {
     setIsAnalyzing(true);
     try {
@@ -382,9 +412,14 @@ export function App() {
     }
   }, []);
 
-  // Run Stockfish opponent move for a given FEN
   const playBotTurn = useCallback(
-    async (fenForBot: string, currentMovesSnapshot: MoveRecord[], activeDiff: DifficultyPreset, pColor: PieceColor, sessionNonce: number) => {
+    async (
+      fenForBot: string,
+      currentMovesSnapshot: MoveRecord[],
+      activeDiff: DifficultyPreset,
+      pColor: PieceColor,
+      sessionNonce: number
+    ) => {
       setIsBotThinking(true);
       const startedAt = Date.now();
 
@@ -396,7 +431,6 @@ export function App() {
           return;
         }
 
-        // Ensure subtle natural pacing (~320ms minimum) so move isn't jarring
         const elapsed = Date.now() - startedAt;
         if (elapsed < 320) {
           await new Promise((r) => window.setTimeout(r, 320 - elapsed));
@@ -419,7 +453,6 @@ export function App() {
         const botColor: PieceColor = pColor === 'w' ? 'b' : 'w';
         const sanHistory = [...currentMovesSnapshot.map((m) => m.san), botMove.san];
 
-        // Estimate quick post-bot eval using pre-analysis next
         const prevEval =
           currentMovesSnapshot.length > 0
             ? currentMovesSnapshot[currentMovesSnapshot.length - 1].evalAfter
@@ -470,10 +503,7 @@ export function App() {
           else playBoardSound('move');
         }
 
-        setMoves((prev) => {
-          const updated = [...prev, botRecord];
-          return updated;
-        });
+        setMoves((prev) => [...prev, botRecord]);
         setViewPly(botPly);
         setIsBotThinking(false);
 
@@ -481,14 +511,12 @@ export function App() {
         if (over.over) {
           setGameOverState({ result: over.result, reason: over.reason });
           setIsReviewMode(true);
-          // Persist after state settles
           window.setTimeout(() => {
             persistGame(movesRef.current, over.result, over.reason, pColor, activeDiff);
           }, 500);
           return;
         }
 
-        // Kick off MultiPV-3 pre-analysis for the player's upcoming turn and update botRecord's evalAfter
         setIsAnalyzing(true);
         const postBotAnalysis = await stockfishService.analyzePosition(fenAfterBot, {
           depth: 12,
@@ -520,12 +548,12 @@ export function App() {
     [persistGame]
   );
 
-  // Start a brand-new game
   const startNewGame = useCallback(
     async (customColor?: PieceColor, customDiff?: DifficultyPreset) => {
       const nextColor = customColor ?? playerColor;
       const nextDiff = customDiff ?? difficulty;
 
+      stopCoachSpeech();
       sessionNonceRef.current += 1;
       const nonce = sessionNonceRef.current;
       currentGameIdRef.current = `game-${Date.now()}`;
@@ -548,7 +576,6 @@ export function App() {
       if (sessionNonceRef.current !== nonce) return;
 
       if (nextColor === 'b') {
-        // Stockfish plays White first
         void playBotTurn(START_FEN, [], nextDiff, nextColor, nonce);
       } else {
         void preAnalyzePosition(START_FEN, nonce);
@@ -557,7 +584,107 @@ export function App() {
     [playerColor, difficulty, playBotTurn, preAnalyzePosition]
   );
 
-  // Handle player move on the chessboard
+  // Launch a practice game vs Stockfish starting directly from an Opening Explorer line (#6)
+  const handlePracticeFromExplorer = useCallback(
+    async (_targetFen: string, sanMoves: string[], preferredOrientation: PieceColor) => {
+      stopCoachSpeech();
+      sessionNonceRef.current += 1;
+      const nonce = sessionNonceRef.current;
+      currentGameIdRef.current = `game-${Date.now()}`;
+
+      const chess = new Chess();
+      const seededMoves: MoveRecord[] = [];
+      const runningSan: string[] = [];
+
+      for (let i = 0; i < sanMoves.length; i++) {
+        const fenBefore = chess.fen();
+        const m = chess.move(sanMoves[i]);
+        if (!m) break;
+        const fenAfter = chess.fen();
+        runningSan.push(m.san);
+        const ply = i + 1;
+        const moveColor = m.color as PieceColor;
+        const uci = `${m.from}${m.to}${m.promotion ?? ''}`;
+        const facts = extractTacticalFacts({
+          fenBefore,
+          fenAfter,
+          moveSan: m.san,
+          moveUci: uci,
+          movingColor: moveColor,
+          ply,
+          sanHistoryIncludingCurrent: [...runningSan],
+          previousPieceMovesInOpening: [],
+          evalBefore: { cp: 20, mate: null },
+          evalAfter: { cp: 20, mate: null },
+          bestMoveSan: m.san,
+        });
+
+        seededMoves.push({
+          ply,
+          moveNumber: Math.ceil(ply / 2),
+          color: moveColor,
+          san: m.san,
+          uci,
+          from: m.from,
+          to: m.to,
+          fenBefore,
+          fenAfter,
+          isPlayerMove: false, // Opening seed moves aren't counted against player accuracy
+          evalBefore: { cp: 20, mate: null },
+          evalAfter: { cp: 20, mate: null },
+          bestMoveUci: uci,
+          bestMoveSan: m.san,
+          bestLineSan: [m.san],
+          continuationSan: [],
+          winProbLoss: 0,
+          cpLoss: 0,
+          classification: 'book',
+          facts,
+          deterministicCoach: `Posisi pembukaan awal dari Explorer (${m.san}).`,
+        });
+      }
+
+      const openingInfo = detectOpening(runningSan);
+      setPlayerColor(preferredOrientation);
+      setBoardOrientation(preferredOrientation);
+      setMoves(seededMoves);
+      setViewPly(seededMoves.length);
+      setFocusedMovePly(seededMoves.length > 0 ? seededMoves.length : null);
+      setGameOverState(null);
+      setIsReviewMode(false);
+      setReviewMetaLabel(
+        openingInfo
+          ? `Latihan Pembukaan: ${openingInfo.entry.indonesianName} (${openingInfo.entry.eco})`
+          : seededMoves.length > 0
+          ? `Latihan Posisi dari Opening Explorer (${seededMoves.length} ply awal)`
+          : null
+      );
+      setShowHintArrow(false);
+      setChatMessages([]);
+      setIsBotThinking(false);
+      preMoveAnalysisCacheRef.current.clear();
+      setActiveTab('play');
+
+      await stockfishService.newGame();
+      if (sessionNonceRef.current !== nonce) return;
+
+      const finalFen = chess.fen();
+      if (chess.isGameOver()) {
+        const over = getGameOverInfo(chess, preferredOrientation);
+        setGameOverState({ result: over.result, reason: over.reason });
+        setIsReviewMode(true);
+        return;
+      }
+
+      if (chess.turn() !== preferredOrientation) {
+        void playBotTurn(finalFen, seededMoves, difficulty, preferredOrientation, nonce);
+      } else {
+        void preAnalyzePosition(finalFen, nonce);
+      }
+    },
+    [difficulty, playBotTurn, preAnalyzePosition]
+  );
+
   const handlePlayerMove = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
       if (engineStatus !== 'ready' || isBotThinking || gameOverState || isReviewMode || !isViewingLatest) {
@@ -580,6 +707,7 @@ export function App() {
       const nonce = sessionNonceRef.current;
 
       setShowHintArrow(false);
+      stopCoachSpeech();
 
       if (settingsRef.current.soundEnabled) {
         if (chess.isCheck()) playBoardSound('check');
@@ -589,7 +717,9 @@ export function App() {
       }
 
       const cachedBefore = preMoveAnalysisCacheRef.current.get(fenBefore) ?? null;
-      const provisionalEvalBefore = cachedBefore?.score ?? (currentSnapshot[currentSnapshot.length - 1]?.evalAfter ?? { cp: 20, mate: null });
+      const provisionalEvalBefore =
+        cachedBefore?.score ??
+        (currentSnapshot[currentSnapshot.length - 1]?.evalAfter ?? { cp: 20, mate: null });
 
       const prevPieceTargetsInOpening = currentSnapshot
         .filter((m) => m.color === playerColor && m.ply <= 16)
@@ -640,7 +770,6 @@ export function App() {
 
       const over = getGameOverInfo(chess, playerColor);
 
-      // Async evaluation of player's move on Analyzer Worker
       (async () => {
         setIsAnalyzing(true);
         try {
@@ -727,7 +856,8 @@ export function App() {
                 evalAfterSideCp: cpAfter,
               });
 
-          const bestLineSan = beforeAnalysis.lines[0]?.pvSan ?? (beforeAnalysis.bestMoveSan ? [beforeAnalysis.bestMoveSan] : []);
+          const bestLineSan =
+            beforeAnalysis.lines[0]?.pvSan ?? (beforeAnalysis.bestMoveSan ? [beforeAnalysis.bestMoveSan] : []);
           const continuationSan = afterAnalysis.lines[0]?.pvSan ?? [];
 
           const deterministicCoach = buildDeterministicCoachText({
@@ -767,14 +897,16 @@ export function App() {
             }, 250);
           }
 
-          // Automatically enrich with Gemini when in realtime mode + API key set + auto enabled
           const curSettings = settingsRef.current;
-          if (
+          const willAutoAskGemini =
             curSettings.coachMode === 'realtime' &&
-            curSettings.geminiApiKey.trim() &&
-            curSettings.autoAskGeminiOnMove
-          ) {
+            Boolean(curSettings.geminiApiKey.trim()) &&
+            curSettings.autoAskGeminiOnMove;
+
+          if (willAutoAskGemini) {
             void requestGeminiForMove(finalizedRecord, nonce);
+          } else if (curSettings.coachVoiceEnabled && curSettings.coachMode === 'realtime') {
+            speakCoachText(deterministicCoach);
           }
         } finally {
           if (sessionNonceRef.current === nonce) {
@@ -783,7 +915,6 @@ export function App() {
         }
       })();
 
-      // In parallel, let Opponent Worker play its response if game is not over
       if (!over.over) {
         void playBotTurn(fenAfter, nextSnapshot, difficulty, playerColor, nonce);
       }
@@ -805,15 +936,14 @@ export function App() {
     ]
   );
 
-  // Undo last player turn (only allowed in realtime mode while active)
   const handleUndo = () => {
     if (moves.length === 0 || isReviewMode || settings.coachMode === 'exam') return;
+    stopCoachSpeech();
     sessionNonceRef.current += 1;
     const nonce = sessionNonceRef.current;
     setIsBotThinking(false);
     setShowHintArrow(false);
 
-    // Pop back to player's turn
     const nextMoves = [...moves];
     if (nextMoves.length > 0 && !nextMoves[nextMoves.length - 1].isPlayerMove) {
       nextMoves.pop();
@@ -831,9 +961,9 @@ export function App() {
     void preAnalyzePosition(nextFen, nonce);
   };
 
-  // End game early & jump directly to Post-Game Review
   const handleEndAndReview = () => {
     if (moves.length === 0) return;
+    stopCoachSpeech();
     sessionNonceRef.current += 1;
     setIsBotThinking(false);
     setIsReviewMode(true);
@@ -845,8 +975,8 @@ export function App() {
     persistGame(moves, finalRes.result, finalRes.reason, playerColor, difficulty);
   };
 
-  // Load a saved game from History tab into full interactive Review Mode
   const handleOpenSavedReview = (game: SavedGameSummary) => {
+    stopCoachSpeech();
     sessionNonceRef.current += 1;
     currentGameIdRef.current = game.id;
     setMoves(game.moves);
@@ -864,7 +994,6 @@ export function App() {
     }
   };
 
-  // Interactive Coach Q&A handler
   const handleAskCoachQuestion = async (question: string) => {
     const userMsg: CoachChatMessage = {
       id: `q-${Date.now()}`,
@@ -878,7 +1007,6 @@ export function App() {
     setChatLoading(true);
 
     try {
-      // Ensure we have fresh MultiPV-3 analysis for the currently viewed FEN
       let analysis = preMoveAnalysisCacheRef.current.get(displayedFen) ?? null;
       if (!analysis || analysis.fen !== displayedFen) {
         analysis = await stockfishService.analyzePosition(displayedFen, {
@@ -898,7 +1026,9 @@ export function App() {
           fen: displayedFen,
           turnColor: displayedChess.turn(),
           sanHistory: sanHistoryUpToView,
-          openingName: detectedOpening ? `${detectedOpening.entry.indonesianName} (${detectedOpening.entry.eco})` : null,
+          openingName: detectedOpening
+            ? `${detectedOpening.entry.indonesianName} (${detectedOpening.entry.eco})`
+            : null,
           analysis,
           lastMoveRecord: selectedCoachMove,
         });
@@ -913,8 +1043,10 @@ export function App() {
             source: 'gemini',
           },
         ]);
+        if (settingsRef.current.coachVoiceEnabled) {
+          speakCoachText(answer);
+        }
       } else {
-        // Offline Stockfish-grounded deterministic summary
         const chess = new Chess(displayedFen);
         const turn = chess.turn();
         const hangingSelf = findHangingPieces(chess, turn);
@@ -976,7 +1108,6 @@ export function App() {
     }
   };
 
-  // Board arrows & move badge for currently viewed ply
   const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
   const hideCoachVisuals = settings.coachMode === 'exam' && !isReviewMode;
 
@@ -984,7 +1115,6 @@ export function App() {
     if (hideCoachVisuals) return [];
     const arrows: BoardArrow[] = [];
 
-    // 1. Live Hint arrow when user clicks "Petunjuk"
     if (showHintArrow && isViewingLatest && liveAnalysis?.bestMoveUci) {
       arrows.push({
         from: liveAnalysis.bestMoveUci.slice(0, 2),
@@ -995,7 +1125,6 @@ export function App() {
       return arrows;
     }
 
-    // 2. When reviewing or viewing a suboptimal player move, draw the missed Best Move arrow!
     if (
       settings.showBestMoveArrow &&
       viewedMove &&
@@ -1025,7 +1154,6 @@ export function App() {
     };
   }, [hideCoachVisuals, viewedMove]);
 
-  // Academy progress handlers
   const handleMarkDrillSolved = (drillId: string, lessonId: string) => {
     setAcademyProgress((prev) => {
       const nextSolved = prev.solvedDrillIds.includes(drillId)
@@ -1062,7 +1190,6 @@ export function App() {
     });
   };
 
-  // Group moves into pairs (White + Black) for clean algebraic move sheet
   const moveRows = useMemo(() => {
     const rows: { moveNumber: number; white?: MoveRecord; black?: MoveRecord }[] = [];
     for (let i = 0; i < moves.length; i += 2) {
@@ -1080,19 +1207,30 @@ export function App() {
     []
   );
 
-  // Also preview missed best move from selectedCoachMove cleanly
-  const jumpToMovePly = (ply: number) => {
+  // Instant board-only scrub preview (used while dragging AdvantageChart — zero Stockfish flood!) (#10)
+  const previewPlyOnly = useCallback((ply: number) => {
     setViewPly(ply);
     setFocusedMovePly(ply > 0 ? ply : null);
     setShowHintArrow(false);
-    const fen = ply === 0 ? START_FEN : moves[ply - 1]?.fenAfter ?? START_FEN;
+    const fen = ply === 0 ? START_FEN : movesRef.current[ply - 1]?.fenAfter ?? START_FEN;
     const cached = preMoveAnalysisCacheRef.current.get(fen);
     if (cached) {
       setLiveAnalysis(cached);
-    } else if (engineStatus === 'ready') {
-      void preAnalyzePosition(fen, sessionNonceRef.current);
     }
-  };
+  }, []);
+
+  // Full jump (on click / keyboard / scrub release) -> runs Stockfish once if uncached
+  const jumpToMovePly = useCallback(
+    (ply: number) => {
+      previewPlyOnly(ply);
+      const fen = ply === 0 ? START_FEN : movesRef.current[ply - 1]?.fenAfter ?? START_FEN;
+      const cached = preMoveAnalysisCacheRef.current.get(fen);
+      if (!cached && engineStatus === 'ready') {
+        void preAnalyzePosition(fen, sessionNonceRef.current);
+      }
+    },
+    [previewPlyOnly, engineStatus, preAnalyzePosition]
+  );
 
   const canInteractWithBoard =
     engineStatus === 'ready' &&
@@ -1102,14 +1240,23 @@ export function App() {
     isViewingLatest &&
     displayedChess.turn() === playerColor;
 
+  const engineBadgeLabel =
+    engineStatus === 'loading'
+      ? 'Memuat WASM...'
+      : engineStatus === 'error'
+      ? 'Engine Gagal'
+      : activeEngineVariant === 'sf19-nnue'
+      ? 'SF 19 NNUE'
+      : 'SF 10 Cepat';
+
   return (
-    <div className="min-h-screen bg-[#0b0f17] text-slate-100 flex flex-col">
+    <div className="min-h-screen ui-canvas text-slate-100 flex flex-col">
       {/* Top Navigation Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b ui-header backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           {/* Brand */}
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center shadow-lg shadow-emerald-950/50 text-white font-black text-lg">
+            <div className="w-9 h-9 rounded-xl ui-brand-badge flex items-center justify-center shadow-lg text-white font-black text-lg">
               ♞
             </div>
             <div className="leading-tight">
@@ -1119,14 +1266,12 @@ export function App() {
           </div>
 
           {/* Center Tabs */}
-          <nav className="flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl">
+          <nav className="flex items-center gap-1 ui-surface border p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('play')}
-              className={`px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'play'
-                  ? 'bg-emerald-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-100'
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
+                activeTab === 'play' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <Swords className="w-4 h-4" />
@@ -1135,25 +1280,31 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveTab('academy')}
-              className={`px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'academy'
-                  ? 'bg-emerald-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-100'
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
+                activeTab === 'academy' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <GraduationCap className="w-4 h-4" />
               <span>Akademi</span>
-              <span className="hidden md:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-emerald-300">
+              <span className="hidden lg:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-accent-light">
                 {academyProgress.solvedDrillIds.length}/{totalDrills}
               </span>
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('explorer')}
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
+                activeTab === 'explorer' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Compass className="w-4 h-4" />
+              <span>Explorer</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('history')}
-              className={`px-3 sm:px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'history'
-                  ? 'bg-emerald-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-100'
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
+                activeTab === 'history' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <History className="w-4 h-4" />
@@ -1169,12 +1320,13 @@ export function App() {
           {/* Right Status + Settings */}
           <div className="flex items-center gap-2">
             <div
+              title={activeEngineName}
               className={`hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-lg border ${
                 engineStatus === 'ready'
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  ? 'bg-accent-soft border-accent text-accent-light'
                   : engineStatus === 'error'
                   ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                  : 'bg-slate-900 border-slate-800 text-slate-400'
+                  : 'ui-surface text-slate-400'
               }`}
             >
               {engineStatus === 'loading' ? (
@@ -1184,19 +1336,13 @@ export function App() {
               ) : (
                 <AlertCircle className="w-3.5 h-3.5" />
               )}
-              <span>
-                {engineStatus === 'ready'
-                  ? 'Stockfish Siap'
-                  : engineStatus === 'error'
-                  ? 'Engine Gagal'
-                  : 'Memuat WASM...'}
-              </span>
+              <span>{engineBadgeLabel}</span>
             </div>
 
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="relative px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="relative px-3 py-2 rounded-xl ui-surface hover:border-accent border text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <Settings className="w-4 h-4" />
               <span className="hidden sm:inline">Pengaturan</span>
@@ -1226,9 +1372,8 @@ export function App() {
         {activeTab === 'play' && (
           <div className="space-y-4">
             {/* Compact Game Setup & Mode Toolbar */}
-            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="ui-surface border rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
-                {/* Difficulty */}
                 <div className="flex items-center gap-2">
                   <label htmlFor="difficulty-select" className="text-xs font-semibold text-slate-400">
                     Level:
@@ -1240,7 +1385,7 @@ export function App() {
                       const found = DIFFICULTY_PRESETS.find((d) => d.id === e.target.value);
                       if (found) setDifficulty(found);
                     }}
-                    className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 focus:border-emerald-500 focus:outline-none"
+                    className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 focus:border-accent focus:outline-none"
                   >
                     {DIFFICULTY_PRESETS.map((preset) => (
                       <option key={preset.id} value={preset.id}>
@@ -1250,8 +1395,7 @@ export function App() {
                   </select>
                 </div>
 
-                {/* Color Picker */}
-                <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-xs">
+                <div className="inline-flex rounded-lg ui-surface-deep border border-slate-800 p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => startNewGame('w', difficulty)}
@@ -1272,14 +1416,13 @@ export function App() {
                   </button>
                 </div>
 
-                {/* Coach Mode Switcher */}
-                <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-xs">
+                <div className="inline-flex rounded-lg ui-surface-deep border border-slate-800 p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setSettings((s) => ({ ...s, coachMode: 'realtime' }))}
                     className={`px-2.5 py-1 rounded-md font-semibold inline-flex items-center gap-1 transition-colors ${
                       settings.coachMode === 'realtime'
-                        ? 'bg-emerald-600 text-white'
+                        ? 'btn-accent'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                     title="Evaluasi dan penjelasan AI tampil langsung di setiap langkah"
@@ -1307,7 +1450,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => startNewGame(playerColor, difficulty)}
-                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  className="px-3.5 py-1.5 rounded-xl btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Permainan Baru
@@ -1316,14 +1459,14 @@ export function App() {
             </div>
 
             {reviewMetaLabel && (
-              <div className="rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-200">
+              <div className="rounded-xl bg-accent-soft border border-accent px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100">
                 <span className="font-semibold">{reviewMetaLabel}</span>
                 <button
                   type="button"
                   onClick={() => startNewGame(playerColor, difficulty)}
-                  className="font-semibold text-emerald-300 hover:text-emerald-200 underline"
+                  className="font-semibold text-accent-light hover:text-white underline"
                 >
-                  Keluar Review & Main Partai Baru
+                  Mulai Partai Standar Baru
                 </button>
               </div>
             )}
@@ -1333,9 +1476,9 @@ export function App() {
               {/* LEFT: Board Column */}
               <div className="lg:col-span-7 xl:col-span-7 space-y-3">
                 {/* Top Player Strip (Opponent) */}
-                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl ui-surface border max-w-[600px] mx-auto lg:mx-0">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-emerald-400">
+                    <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-accent">
                       <Cpu className="w-4 h-4" />
                     </div>
                     <div>
@@ -1345,7 +1488,7 @@ export function App() {
                       </div>
                       <div className="text-[11px] text-slate-400">
                         {isBotThinking ? (
-                          <span className="text-emerald-400 inline-flex items-center gap-1">
+                          <span className="text-accent inline-flex items-center gap-1">
                             <Loader2 className="w-3 h-3 animate-spin" />
                             Sedang menghitung langkah...
                           </span>
@@ -1355,14 +1498,14 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded ui-surface-deep border border-slate-800 text-slate-300">
                     {playerColor === 'w' ? 'Hitam' : 'Putih'}
                   </span>
                 </div>
 
                 {/* History Inspection Notice */}
                 {!isViewingLatest && (
-                  <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200">
+                  <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200 max-w-[600px] mx-auto lg:mx-0">
                     <span>
                       Meninjau langkah ke-{Math.ceil(viewPly / 2)} (ply {viewPly} dari {moves.length}).
                     </span>
@@ -1404,9 +1547,9 @@ export function App() {
                 </div>
 
                 {/* Bottom Player Strip (User) */}
-                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800 max-w-[600px] mx-auto lg:mx-0">
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl ui-surface border max-w-[600px] mx-auto lg:mx-0">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-300 font-bold text-xs">
+                    <div className="w-8 h-8 rounded-lg bg-accent-soft border border-accent flex items-center justify-center text-accent-light font-bold text-xs">
                       ANDA
                     </div>
                     <div>
@@ -1417,7 +1560,7 @@ export function App() {
                         {gameOverState
                           ? gameOverState.reason
                           : canInteractWithBoard
-                          ? 'Giliran kamu melangkah'
+                          ? 'Giliran kamu melangkah • klik-kanan & geser untuk panah kalkulasi'
                           : isBotThinking
                           ? 'Menunggu balasan Stockfish...'
                           : isReviewMode
@@ -1429,7 +1572,7 @@ export function App() {
                   {!hideCoachVisuals && playerStats.playerMoveCount > 0 && (
                     <div className="text-right">
                       <div className="text-[10px] text-slate-400 uppercase tracking-wider">Akurasi</div>
-                      <div className="text-sm font-extrabold font-mono text-emerald-400">
+                      <div className="text-sm font-extrabold font-mono text-accent">
                         {playerStats.accuracy}%
                       </div>
                     </div>
@@ -1443,7 +1586,7 @@ export function App() {
                       type="button"
                       onClick={handleUndo}
                       disabled={moves.length === 0 || isReviewMode || settings.coachMode === 'exam'}
-                      className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 disabled:opacity-35 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+                      className="px-3 py-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
                       title={
                         settings.coachMode === 'exam'
                           ? 'Mundur dinonaktifkan pada Mode Ujian'
@@ -1457,11 +1600,16 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setShowHintArrow((s) => !s)}
-                      disabled={hideCoachVisuals || !isViewingLatest || Boolean(gameOverState) || !liveAnalysis?.bestMoveUci}
+                      disabled={
+                        hideCoachVisuals ||
+                        !isViewingLatest ||
+                        Boolean(gameOverState) ||
+                        !liveAnalysis?.bestMoveUci
+                      }
                       className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-35 transition-colors ${
                         showHintArrow
-                          ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
-                          : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-amber-300'
+                          ? 'btn-accent-soft border-accent'
+                          : 'ui-surface hover:border-accent text-amber-300'
                       }`}
                     >
                       <Lightbulb className="w-3.5 h-3.5" />
@@ -1471,7 +1619,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setBoardOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-                      className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+                      className="px-3 py-2 rounded-xl ui-surface hover:border-accent border text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       Balik Papan
@@ -1490,12 +1638,12 @@ export function App() {
                   )}
                 </div>
 
-                {/* Post-Game Review Summary & Advantage Chart */}
+                {/* Post-Game Review Summary & Scrubbable Advantage Chart (#10) */}
                 {(isReviewMode || gameOverState) && (
-                  <div className="bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-4 space-y-4 max-w-[600px] mx-auto lg:mx-0">
+                  <div className="ui-surface border border-accent rounded-2xl p-4 space-y-4 max-w-[600px] mx-auto lg:mx-0">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-400">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent">
                           <CheckCircle2 className="w-4 h-4" />
                           Laporan Review Pasca-Pertandingan
                         </span>
@@ -1503,15 +1651,14 @@ export function App() {
                           {gameOverState?.reason ?? 'Ringkasan Evaluasi Partai'}
                         </h3>
                       </div>
-                      <div className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-center">
+                      <div className="px-3.5 py-2 rounded-xl ui-surface-deep border border-slate-800 text-center">
                         <div className="text-[10px] text-slate-400 uppercase">Akurasi Kamu</div>
-                        <div className="text-lg font-extrabold font-mono text-emerald-400">
+                        <div className="text-lg font-extrabold font-mono text-accent">
                           {playerStats.accuracy}%
                         </div>
                       </div>
                     </div>
 
-                    {/* Move Quality Breakdown */}
                     <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                       {(
                         [
@@ -1528,7 +1675,7 @@ export function App() {
                           <div
                             key={cls}
                             title={meta.label}
-                            className="rounded-xl bg-slate-950/80 border border-slate-800 px-2 py-2 text-center"
+                            className="rounded-xl ui-surface-deep border border-slate-800 px-2 py-2 text-center"
                           >
                             <div className={`text-xs font-extrabold ${meta.textClass}`}>{meta.symbol}</div>
                             <div className="text-base font-mono font-bold text-white mt-0.5">
@@ -1543,7 +1690,8 @@ export function App() {
                     <AdvantageChart
                       moves={moves}
                       selectedPly={viewPly}
-                      onSelectPly={(ply) => jumpToMovePly(ply)}
+                      onSelectPly={previewPlyOnly}
+                      onScrubEnd={jumpToMovePly}
                     />
                   </div>
                 )}
@@ -1555,6 +1703,7 @@ export function App() {
                   coachMode={settings.coachMode}
                   isReviewActive={isReviewMode}
                   hasGeminiKey={Boolean(settings.geminiApiKey.trim())}
+                  coachVoiceEnabled={settings.coachVoiceEnabled}
                   selectedMove={selectedCoachMove}
                   liveAnalysis={liveAnalysis}
                   isAnalyzing={isAnalyzing}
@@ -1566,16 +1715,19 @@ export function App() {
                   openingIdea={detectedOpening?.entry.idea ?? null}
                   chatMessages={chatMessages}
                   chatLoading={chatLoading}
+                  onToggleCoachVoice={() =>
+                    setSettings((s) => ({ ...s, coachVoiceEnabled: !s.coachVoiceEnabled }))
+                  }
                   onRequestGeminiForMove={(rec) => void requestGeminiForMove(rec)}
                   onAskQuestion={(q) => void handleAskCoachQuestion(q)}
                   onOpenSettings={() => setSettingsOpen(true)}
                 />
 
                 {/* Move History Sheet & Navigation */}
-                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/50">
+                <div className="ui-surface border rounded-2xl overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between ui-surface-deep">
                     <span className="text-xs font-bold text-slate-200 inline-flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
+                      <BookOpen className="w-3.5 h-3.5 text-accent" />
                       Notasi Langkah ({moves.length} ply)
                     </span>
                     <div className="flex items-center gap-1">
@@ -1637,7 +1789,7 @@ export function App() {
                                 onClick={() => jumpToMovePly(row.white!.ply)}
                                 className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
                                   viewPly === row.white.ply
-                                    ? 'bg-emerald-600/30 text-white font-bold'
+                                    ? 'bg-accent-soft text-white font-bold'
                                     : 'text-slate-200 hover:bg-slate-800'
                                 }`}
                               >
@@ -1662,7 +1814,7 @@ export function App() {
                                 onClick={() => jumpToMovePly(row.black!.ply)}
                                 className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
                                   viewPly === row.black.ply
-                                    ? 'bg-emerald-600/30 text-white font-bold'
+                                    ? 'bg-accent-soft text-white font-bold'
                                     : 'text-slate-200 hover:bg-slate-800'
                                 }`}
                               >
@@ -1701,11 +1853,26 @@ export function App() {
             soundEnabled={settings.soundEnabled}
             onMarkDrillSolved={handleMarkDrillSolved}
             onMarkLessonCompleted={handleMarkLessonCompleted}
+            onOpenExplorer={() => setActiveTab('explorer')}
           />
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 3: RIWAYAT & PROGRES                                              */}
+        {/* TAB 3: OPENING EXPLORER DINAMIS (LICHESS API + STOCKFISH)             */}
+        {/* ===================================================================== */}
+        {activeTab === 'explorer' && (
+          <OpeningExplorerView
+            boardTheme={settings.boardTheme}
+            soundEnabled={settings.soundEnabled}
+            engineReady={engineStatus === 'ready'}
+            onPracticePosition={(fen, sanMoves, orient) =>
+              void handlePracticeFromExplorer(fen, sanMoves, orient)
+            }
+          />
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 4: RIWAYAT & PROGRES                                              */}
         {/* ===================================================================== */}
         {activeTab === 'history' && (
           <ReviewHistoryView
@@ -1723,6 +1890,7 @@ export function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        activeEngineName={activeEngineName}
         onUpdate={(next) => setSettings(next)}
         onClose={() => setSettingsOpen(false)}
       />

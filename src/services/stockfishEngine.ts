@@ -1,5 +1,11 @@
 import { Chess } from 'chess.js';
-import type { DifficultyPreset, EngineAnalysis, EngineLine, EngineScore } from '../types/chess';
+import type {
+  DifficultyPreset,
+  EngineAnalysis,
+  EngineLine,
+  EngineScore,
+  EngineVariant,
+} from '../types/chess';
 import { uciLineToSan } from './tacticalAnalyzer';
 
 interface AnalyzeOptions {
@@ -24,6 +30,15 @@ function isWasmSupported(): boolean {
   } catch {
     return false;
   }
+}
+
+function getWorkerScriptUrl(variant: EngineVariant): string {
+  const wasmOk = isWasmSupported();
+  if (variant === 'sf19-nnue' && wasmOk) {
+    return new URL('stockfish/stockfish-19-lite-single.js', document.baseURI).toString();
+  }
+  const fileName = wasmOk ? 'stockfish.wasm.js' : 'stockfish.js';
+  return new URL(`stockfish/${fileName}`, document.baseURI).toString();
 }
 
 /**
@@ -69,20 +84,52 @@ class StockfishWorkerClient {
   private readyPromise: Promise<void> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private activeListener: ((line: string) => void) | null = null;
+  private variant: EngineVariant = 'sf19-nnue';
+  private engineIdName: string = 'Stockfish';
 
-  public init(): Promise<void> {
+  public getEngineName(): string {
+    return this.engineIdName;
+  }
+
+  public getVariant(): EngineVariant {
+    return this.variant;
+  }
+
+  public init(variant?: EngineVariant): Promise<void> {
+    if (variant && variant !== this.variant && this.worker) {
+      this.terminate();
+    }
+    if (variant) {
+      this.variant = variant;
+    }
     if (this.readyPromise) return this.readyPromise;
 
-    this.readyPromise = new Promise<void>((resolve, reject) => {
+    this.readyPromise = this.bootWorker(this.variant).catch(async (primaryErr) => {
+      // Automatic fallback from Stockfish 19 NNUE to Stockfish 10 fast if browser lacks newer WASM support
+      if (this.variant === 'sf19-nnue') {
+        this.terminate();
+        this.variant = 'sf10-fast';
+        return this.bootWorker('sf10-fast');
+      }
+      throw primaryErr;
+    });
+
+    return this.readyPromise;
+  }
+
+  private bootWorker(variant: EngineVariant): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       try {
-        const fileName = isWasmSupported() ? 'stockfish.wasm.js' : 'stockfish.js';
-        const scriptUrl = new URL(`stockfish/${fileName}`, document.baseURI).toString();
+        const scriptUrl = getWorkerScriptUrl(variant);
         const worker = new Worker(scriptUrl);
         this.worker = worker;
 
+        let settled = false;
         const timeout = window.setTimeout(() => {
-          reject(new Error('Stockfish WebAssembly worker timeout saat inisialisasi.'));
-        }, 15000);
+          if (settled) return;
+          settled = true;
+          reject(new Error(`Stockfish (${variant}) timeout saat inisialisasi WebAssembly.`));
+        }, 20000);
 
         let sawUciOk = false;
 
@@ -93,14 +140,18 @@ class StockfishWorkerClient {
             const line = rawLine.trim();
             if (!line) continue;
 
+            if (line.startsWith('id name ')) {
+              this.engineIdName = line.slice('id name '.length).trim();
+            }
+
             if (!sawUciOk && line === 'uciok') {
               sawUciOk = true;
               worker.postMessage('isready');
               continue;
             }
-            if (sawUciOk && line === 'readyok' && timeout !== -1) {
+            if (sawUciOk && line === 'readyok' && !settled) {
+              settled = true;
               window.clearTimeout(timeout);
-              // Hand off future messages to active listener
               worker.onmessage = (ev: MessageEvent) => {
                 const payload = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
                 for (const l of payload.split(/\r?\n/)) {
@@ -117,6 +168,8 @@ class StockfishWorkerClient {
         };
 
         worker.onerror = (err) => {
+          if (settled) return;
+          settled = true;
           window.clearTimeout(timeout);
           reject(new Error(`Stockfish worker error: ${err.message || 'Gagal memuat file WebAssembly.'}`));
         };
@@ -126,8 +179,6 @@ class StockfishWorkerClient {
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
-
-    return this.readyPromise;
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -142,8 +193,14 @@ class StockfishWorkerClient {
 
   private waitReady(): Promise<void> {
     return new Promise<void>((resolve) => {
+      const safety = window.setTimeout(() => {
+        this.activeListener = null;
+        resolve();
+      }, 6000);
+
       this.activeListener = (line: string) => {
         if (line === 'readyok') {
+          window.clearTimeout(safety);
           this.activeListener = null;
           resolve();
         }
@@ -153,7 +210,7 @@ class StockfishWorkerClient {
   }
 
   public analyze(fen: string, options: AnalyzeOptions = {}): Promise<EngineAnalysis> {
-    const depth = options.depth ?? 13;
+    const depth = options.depth ?? 12;
     const multiPv = options.multiPv ?? 1;
     const moveTimeMs = options.moveTimeMs;
 
@@ -177,14 +234,14 @@ class StockfishWorkerClient {
       }
 
       const turn = chess.turn();
-      this.post(`setoption name Skill Level value 20`);
+      this.post('setoption name Skill Level value 20');
       this.post(`setoption name MultiPV value ${multiPv}`);
       await this.waitReady();
 
       const lineMap = new Map<number, ParsedInfoLine>();
 
       const bestMoveUci = await new Promise<string | null>((resolve) => {
-        const safetyMs = moveTimeMs ? moveTimeMs + 4000 : 12000;
+        const safetyMs = moveTimeMs ? moveTimeMs + 4500 : 12000;
         const safetyTimer = window.setTimeout(() => {
           this.post('stop');
         }, safetyMs);
@@ -246,9 +303,8 @@ class StockfishWorkerClient {
       const chess = new Chess(fen);
       if (chess.isGameOver()) return null;
 
-      this.post(`setoption name MultiPV value 1`);
+      this.post('setoption name MultiPV value 1');
       this.post(`setoption name Skill Level value ${difficulty.skillLevel}`);
-      // Stockfish 10 supports Skill Level (0..20); combine with bounded depth & movetime
       await this.waitReady();
 
       const bestMoveUci = await new Promise<string | null>((resolve) => {
@@ -283,6 +339,11 @@ class StockfishWorkerClient {
   }
 
   public terminate(): void {
+    try {
+      this.worker?.postMessage('quit');
+    } catch {
+      // Ignore
+    }
     this.worker?.terminate();
     this.worker = null;
     this.readyPromise = null;
@@ -291,16 +352,31 @@ class StockfishWorkerClient {
 }
 
 /**
- * Dual-worker Stockfish service:
- * - analyzerWorker always runs at Skill Level 20 for accurate coaching & MultiPV analysis.
- * - opponentWorker runs at the user's selected difficulty preset without interfering with analysis.
+ * Dual-worker Stockfish service supporting hot-switching between Stockfish 19 Lite NNUE
+ * and lightweight Stockfish 10 Fast WASM.
  */
 class StockfishService {
   private analyzer = new StockfishWorkerClient();
   private opponent = new StockfishWorkerClient();
 
-  public async ensureReady(): Promise<void> {
-    await Promise.all([this.analyzer.init(), this.opponent.init()]);
+  public async ensureReady(variant: EngineVariant = 'sf19-nnue'): Promise<{
+    activeVariant: EngineVariant;
+    engineName: string;
+  }> {
+    await Promise.all([this.analyzer.init(variant), this.opponent.init(variant)]);
+    return {
+      activeVariant: this.analyzer.getVariant(),
+      engineName: this.analyzer.getEngineName(),
+    };
+  }
+
+  public async switchVariant(variant: EngineVariant): Promise<{
+    activeVariant: EngineVariant;
+    engineName: string;
+  }> {
+    this.analyzer.terminate();
+    this.opponent.terminate();
+    return this.ensureReady(variant);
   }
 
   public analyzePosition(fen: string, options?: AnalyzeOptions): Promise<EngineAnalysis> {

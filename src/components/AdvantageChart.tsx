@@ -1,18 +1,30 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import type { MoveRecord } from '../types/chess';
-import { CLASSIFICATION_META, scoreToWhiteWinPct } from '../utils/chessHelpers';
+import {
+  CLASSIFICATION_META,
+  formatEngineScore,
+  scoreToWhiteWinPct,
+} from '../utils/chessHelpers';
 
 interface AdvantageChartProps {
   moves: MoveRecord[];
   selectedPly: number;
+  /** Called immediately on click or smoothly during pointer drag (board preview only, no heavy engine spam) */
   onSelectPly: (ply: number) => void;
+  /** Called once when pointer scrub finishes so heavy engine work can run safely */
+  onScrubEnd?: (ply: number) => void;
 }
 
 export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   moves,
   selectedPly,
   onSelectPly,
+  onScrubEnd,
 }) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const lastScrubPlyRef = useRef<number>(selectedPly);
+
   if (moves.length === 0) {
     return (
       <div className="h-28 rounded-xl border border-slate-800 bg-slate-900/60 flex items-center justify-center text-xs text-slate-500">
@@ -23,7 +35,7 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
 
   const width = 560;
   const height = 120;
-  const padX = 10;
+  const padX = 12;
   const padY = 10;
   const innerW = width - padX * 2;
   const innerH = height - padY * 2;
@@ -41,6 +53,53 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   const toX = (ply: number) => padX + (ply / maxPly) * innerW;
   const toY = (whitePct: number) => padY + ((100 - whitePct) / 100) * innerH;
 
+  const clientXToPly = (clientX: number): number => {
+    const svg = svgRef.current;
+    if (!svg) return selectedPly;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return selectedPly;
+    const svgX = ((clientX - rect.left) / rect.width) * width;
+    const ratio = (svgX - padX) / innerW;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    return Math.round(clamped * maxPly);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if unsupported
+    }
+    setIsDragging(true);
+    const ply = clientXToPly(e.clientX);
+    lastScrubPlyRef.current = ply;
+    onSelectPly(ply);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isDragging) return;
+    const ply = clientXToPly(e.clientX);
+    if (ply !== lastScrubPlyRef.current) {
+      lastScrubPlyRef.current = ply;
+      onSelectPly(ply);
+    }
+  };
+
+  const finishScrub = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isDragging) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    setIsDragging(false);
+    const finalPly = clientXToPly(e.clientX);
+    lastScrubPlyRef.current = finalPly;
+    onSelectPly(finalPly);
+    onScrubEnd?.(finalPly);
+  };
+
   const linePath = points
     .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(pt.ply).toFixed(1)} ${toY(pt.whitePct).toFixed(1)}`)
     .join(' ');
@@ -48,13 +107,30 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   const midY = toY(50);
   const areaPath = `${linePath} L ${toX(points[points.length - 1].ply).toFixed(1)} ${height - padY} L ${toX(0).toFixed(1)} ${height - padY} Z`;
 
+  const activePoint = points[Math.min(Math.max(0, selectedPly), maxPly)];
+  const activeMoveLabel = activePoint?.record
+    ? `${activePoint.record.moveNumber}${activePoint.record.color === 'w' ? '.' : '...'} ${activePoint.record.san} (${formatEngineScore(activePoint.record.evalAfter)})`
+    : 'Posisi Awal (0.0)';
+
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3">
-      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5">
-        <span className="font-medium text-slate-300">Grafik Keunggulan (Putih di atas, Hitam di bawah)</span>
-        <span className="font-mono text-slate-500">Klik titik untuk lompat ke langkah</span>
+    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 select-none">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
+        <span className="font-medium text-slate-300">
+          Grafik Keunggulan <span className="text-slate-500">(tekan & geser untuk menelusuri papan)</span>
+        </span>
+        <span className="font-mono text-xs font-semibold text-accent">{activeMoveLabel}</span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-28 overflow-visible">
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${width} ${height}`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishScrub}
+        onPointerCancel={finishScrub}
+        className={`w-full h-28 overflow-visible touch-none ${
+          isDragging ? 'cursor-grabbing' : 'cursor-ew-resize'
+        }`}
+      >
         <defs>
           <linearGradient id="evalFillGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#f8fafc" stopOpacity="0.4" />
@@ -82,20 +158,32 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
         <path d={areaPath} fill="url(#evalFillGrad)" />
         <path d={linePath} fill="none" stroke="#e2e8f0" strokeWidth="2" strokeLinejoin="round" />
 
-        {/* Selected ply vertical indicator */}
+        {/* Selected ply vertical scrub bar */}
         {selectedPly >= 0 && selectedPly <= maxPly && (
-          <line
-            x1={toX(selectedPly)}
-            y1={padY}
-            x2={toX(selectedPly)}
-            y2={height - padY}
-            stroke="#10b981"
-            strokeWidth="1.5"
-            opacity="0.8"
-          />
+          <g>
+            <line
+              x1={toX(selectedPly)}
+              y1={padY}
+              x2={toX(selectedPly)}
+              y2={height - padY}
+              stroke="var(--accent-400, #34d399)"
+              strokeWidth={isDragging ? '2.2' : '1.5'}
+              opacity="0.9"
+            />
+            {activePoint && (
+              <circle
+                cx={toX(selectedPly)}
+                cy={toY(activePoint.whitePct)}
+                r={isDragging ? 6 : 5}
+                fill="var(--accent-400, #34d399)"
+                stroke="#ffffff"
+                strokeWidth="2"
+              />
+            )}
+          </g>
         )}
 
-        {/* Clickable nodes for player mistakes/blunders/brilliancies and selected ply */}
+        {/* Notable move markers (blunders, mistakes, inaccuracies, brilliancies) */}
         {points.slice(1).map((pt) => {
           const rec = pt.record!;
           const isSelected = pt.ply === selectedPly;
@@ -106,24 +194,23 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
               rec.classification === 'inaccuracy' ||
               rec.classification === 'brilliant');
 
+          if (!isNotable || isSelected) return null;
+
           const cx = toX(pt.ply);
           const cy = toY(pt.whitePct);
-          const dotColor = isNotable ? CLASSIFICATION_META[rec.classification].hex : '#94a3b8';
+          const dotColor = CLASSIFICATION_META[rec.classification].hex;
 
           return (
-            <g key={pt.ply} className="cursor-pointer" onClick={() => onSelectPly(pt.ply)}>
-              <circle cx={cx} cy={cy} r={10} fill="transparent" />
-              {(isNotable || isSelected) && (
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={isSelected ? 5 : 3.5}
-                  fill={dotColor}
-                  stroke={isSelected ? '#ffffff' : '#0f172a'}
-                  strokeWidth={isSelected ? 2 : 1.2}
-                />
-              )}
-            </g>
+            <circle
+              key={pt.ply}
+              cx={cx}
+              cy={cy}
+              r={3.5}
+              fill={dotColor}
+              stroke="#0f172a"
+              strokeWidth="1.2"
+              className="pointer-events-none"
+            />
           );
         })}
       </svg>

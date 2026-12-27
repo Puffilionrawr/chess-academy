@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
-import type { EngineAnalysis, GeminiModelId, MoveRecord } from '../types/chess';
+import type { EngineAnalysis, GeminiModelId, MoveRecord, TokenUsageDelta } from '../types/chess';
 import { CLASSIFICATION_META, PIECE_NAMES_ID, formatEngineScore } from '../utils/chessHelpers';
+import { recordGeminiUsage } from '../utils/storage';
 
 const COACH_SYSTEM_INSTRUCTION = `Kamu adalah pelatih catur tingkat Grandmaster yang mengajar pemain Indonesia secara lugas, kritis, presisi, dan terstruktur.
 
@@ -53,8 +54,20 @@ Berikan penjelasan pelatih yang ringkas (3 sampai 4 kalimat padat):
 }
 
 function getThinkingLevel(model: GeminiModelId): 'minimal' | 'low' {
-  // gemini-4-neon does not support 'minimal', whereas gemini-helium & gemini-3.5-flash-lite support 'minimal' and 'low'
   return model === 'gemini-4-neon' ? 'low' : 'minimal';
+}
+
+function extractUsageDelta(usage?: {
+  total_input_tokens?: number;
+  total_output_tokens?: number;
+  total_thought_tokens?: number;
+  total_tokens?: number;
+}): TokenUsageDelta {
+  const inputTokens = usage?.total_input_tokens ?? 0;
+  const outputTokens = usage?.total_output_tokens ?? 0;
+  const thoughtTokens = usage?.total_thought_tokens ?? 0;
+  const totalTokens = usage?.total_tokens ?? inputTokens + outputTokens + thoughtTokens;
+  return { inputTokens, outputTokens, thoughtTokens, totalTokens };
 }
 
 function extractErrorMessage(err: unknown): string {
@@ -96,6 +109,8 @@ export async function explainMoveWithGemini(params: {
         thinking_level: getThinkingLevel(model),
       },
     });
+
+    recordGeminiUsage(model, extractUsageDelta(interaction.usage));
 
     const text = interaction.output_text?.trim();
     if (!text) {
@@ -167,6 +182,8 @@ Jawab pertanyaan pemain secara langsung, edukatif, dan terikat ketat pada data g
       },
     });
 
+    recordGeminiUsage(model, extractUsageDelta(interaction.usage));
+
     const text = interaction.output_text?.trim();
     if (!text) {
       throw new Error('Gemini mengembalikan jawaban kosong.');
@@ -180,7 +197,10 @@ Jawab pertanyaan pemain secara langsung, edukatif, dan terikat ketat pada data g
 /**
  * Verifies that a user-provided Gemini API key works with the chosen model.
  */
-export async function testGeminiConnection(apiKey: string, model: GeminiModelId): Promise<{ ok: boolean; message: string }> {
+export async function testGeminiConnection(
+  apiKey: string,
+  model: GeminiModelId
+): Promise<{ ok: boolean; message: string }> {
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
     return { ok: false, message: 'Masukkan API key terlebih dahulu.' };
@@ -195,6 +215,9 @@ export async function testGeminiConnection(apiKey: string, model: GeminiModelId)
         thinking_level: getThinkingLevel(model),
       },
     });
+
+    recordGeminiUsage(model, extractUsageDelta(interaction.usage));
+
     const text = interaction.output_text?.trim() ?? '';
     return {
       ok: true,

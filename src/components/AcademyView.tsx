@@ -29,6 +29,7 @@ interface AcademyViewProps {
   soundEnabled: boolean;
   onMarkDrillSolved: (drillId: string, lessonId: string) => void;
   onMarkLessonCompleted: (lessonId: string) => void;
+  onOpenExplorer?: () => void;
 }
 
 const CATEGORY_META: Record<
@@ -74,6 +75,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
   soundEnabled,
   onMarkDrillSolved,
   onMarkLessonCompleted,
+  onOpenExplorer,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<LessonCategory | 'all'>('all');
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
@@ -652,7 +654,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header Banner + Progress */}
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+      <div className="ui-surface border rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
         <div className="max-w-2xl">
           <h2 className="text-xl sm:text-2xl font-bold text-white">
             Akademi Catur Terstruktur (Dasar ke Mahir)
@@ -661,17 +663,27 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
             Setiap modul menggabungkan teori ringkas, demonstrasi papan langkah demi langkah, dan latihan praktik
             interaktif agar konsep benar-benar menempel saat bertanding.
           </p>
+          {onOpenExplorer && (
+            <button
+              type="button"
+              onClick={onOpenExplorer}
+              className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg btn-accent-soft border"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              Ingin cek variasi pembukaan lain? Buka Opening Explorer →
+            </button>
+          )}
         </div>
 
-        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 min-w-[230px]">
+        <div className="ui-surface-deep border border-slate-800 rounded-xl p-4 min-w-[230px]">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
             <span>Progres Latihan Praktik</span>
-            <span className="font-mono font-bold text-emerald-400">{solvedDrillsPct}%</span>
+            <span className="font-mono font-bold text-accent">{solvedDrillsPct}%</span>
           </div>
           <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
             <div
-              style={{ width: `${solvedDrillsPct}%` }}
-              className="h-full bg-emerald-500 transition-all duration-500"
+              style={{ width: `${solvedDrillsPct}%`, backgroundColor: 'var(--accent-500)' }}
+              className="h-full transition-all duration-500"
             />
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2 font-mono">
@@ -692,8 +704,8 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
           onClick={() => setSelectedCategory('all')}
           className={`px-4 py-2 rounded-xl text-sm font-semibold border transition-colors ${
             selectedCategory === 'all'
-              ? 'bg-emerald-600 text-white border-emerald-500'
-              : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+              ? 'btn-accent border-transparent'
+              : 'ui-surface text-slate-300 border-slate-800 hover:border-slate-700'
           }`}
         >
           Semua Modul ({ACADEMY_LESSONS.length})
@@ -708,8 +720,8 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
               onClick={() => setSelectedCategory(cat)}
               className={`px-4 py-2 rounded-xl text-sm font-semibold border transition-colors inline-flex items-center gap-2 ${
                 selectedCategory === cat
-                  ? 'bg-emerald-600 text-white border-emerald-500'
-                  : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                  ? 'btn-accent border-transparent'
+                  : 'ui-surface text-slate-300 border-slate-800 hover:border-slate-700'
               }`}
             >
               {meta.icon}
