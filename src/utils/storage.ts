@@ -21,8 +21,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   coachMode: 'realtime',
   showEvalBar: true,
   showBestMoveArrow: true,
-  soundEnabled: true,
-  coachVoiceEnabled: false,
   boardTheme: 'emerald',
   engineVariant: 'sf19-nnue',
 };

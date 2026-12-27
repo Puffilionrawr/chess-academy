@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Bot,
   EyeOff,
@@ -8,8 +8,6 @@ import {
   Settings,
   Sparkles,
   TrendingUp,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import type {
   CoachChatMessage,
@@ -18,17 +16,11 @@ import type {
   MoveRecord,
 } from '../types/chess';
 import { CLASSIFICATION_META, formatEngineScore } from '../utils/chessHelpers';
-import {
-  isCoachSpeechSupported,
-  speakCoachText,
-  stopCoachSpeech,
-} from '../utils/coachSpeech';
 
 interface CoachPanelProps {
   coachMode: CoachMode;
   isReviewActive: boolean;
   hasGeminiKey: boolean;
-  coachVoiceEnabled: boolean;
   selectedMove: MoveRecord | null;
   liveAnalysis: EngineAnalysis | null;
   isAnalyzing: boolean;
@@ -36,7 +28,6 @@ interface CoachPanelProps {
   openingIdea: string | null;
   chatMessages: CoachChatMessage[];
   chatLoading: boolean;
-  onToggleCoachVoice: () => void;
   onRequestGeminiForMove: (move: MoveRecord) => void;
   onAskQuestion: (question: string) => void;
   onOpenSettings: () => void;
@@ -52,7 +43,6 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   coachMode,
   isReviewActive,
   hasGeminiKey,
-  coachVoiceEnabled,
   selectedMove,
   liveAnalysis,
   isAnalyzing,
@@ -60,37 +50,13 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   openingIdea,
   chatMessages,
   chatLoading,
-  onToggleCoachVoice,
   onRequestGeminiForMove,
   onAskQuestion,
   onOpenSettings,
 }) => {
   const [questionInput, setQuestionInput] = useState('');
-  const [isSpeaking, setIsSpeaking] = useState(false);
 
-  const speechSupported = isCoachSpeechSupported();
   const hideFeedback = coachMode === 'exam' && !isReviewActive;
-
-  // Stop speech when unmounting or entering hidden exam mode
-  useEffect(() => {
-    if (hideFeedback) {
-      stopCoachSpeech();
-      setIsSpeaking(false);
-    }
-    return () => stopCoachSpeech();
-  }, [hideFeedback]);
-
-  const handleSpeakText = (text: string) => {
-    if (isSpeaking) {
-      stopCoachSpeech();
-      setIsSpeaking(false);
-      return;
-    }
-    speakCoachText(text, {
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
-    });
-  };
 
   const handleSubmitQuestion = (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,9 +85,6 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   }
 
   const moveMeta = selectedMove ? CLASSIFICATION_META[selectedMove.classification] : null;
-  const activeCritiqueText = selectedMove
-    ? selectedMove.aiCoach || selectedMove.deterministicCoach
-    : '';
 
   return (
     <div className="ui-surface border rounded-2xl overflow-hidden flex flex-col">
@@ -139,40 +102,16 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {speechSupported && (
-            <button
-              type="button"
-              onClick={() => {
-                if (coachVoiceEnabled) stopCoachSpeech();
-                onToggleCoachVoice();
-              }}
-              title={
-                coachVoiceEnabled
-                  ? 'Suara pelatih otomatis aktif (klik untuk matikan)'
-                  : 'Aktifkan suara pelatih otomatis (Web Speech API)'
-              }
-              className={`p-1.5 rounded-lg border transition-colors ${
-                coachVoiceEnabled
-                  ? 'btn-accent-soft border-accent'
-                  : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {coachVoiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            </button>
-          )}
-
-          {!hasGeminiKey && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-[11px] font-semibold px-2.5 py-1 rounded-lg btn-accent-soft border inline-flex items-center gap-1 transition-colors"
-            >
-              <Settings className="w-3 h-3" />
-              Hubungkan Gemini
-            </button>
-          )}
-        </div>
+        {!hasGeminiKey && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="text-[11px] font-semibold px-2.5 py-1 rounded-lg btn-accent-soft border inline-flex items-center gap-1 transition-colors"
+          >
+            <Settings className="w-3 h-3" />
+            Hubungkan Gemini
+          </button>
+        )}
       </div>
 
       <div className="p-4 space-y-4">
@@ -208,24 +147,11 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-950/70 text-slate-300 border border-slate-700/70">
-                  {formatEngineScore(selectedMove.evalBefore)} → {formatEngineScore(selectedMove.evalAfter)}
-                </span>
-                {speechSupported && activeCritiqueText && (
-                  <button
-                    type="button"
-                    onClick={() => handleSpeakText(activeCritiqueText)}
-                    className="p-1 rounded-md bg-slate-950/70 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70"
-                    title={isSpeaking ? 'Hentikan suara' : 'Bacakan penjelasan ini'}
-                  >
-                    {isSpeaking ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-accent" />}
-                  </button>
-                )}
-              </div>
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-950/70 text-slate-300 border border-slate-700/70">
+                {formatEngineScore(selectedMove.evalBefore)} → {formatEngineScore(selectedMove.evalAfter)}
+              </span>
             </div>
 
-            {/* Primary explanation: Gemini enriched if present, else deterministic */}
             {selectedMove.aiLoading ? (
               <div className="space-y-2">
                 <p className="text-xs text-slate-300 leading-relaxed">{selectedMove.deterministicCoach}</p>
@@ -267,7 +193,6 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               </div>
             )}
 
-            {/* Best move recommendation footer */}
             {selectedMove.bestMoveSan &&
               selectedMove.bestMoveSan !== selectedMove.san &&
               selectedMove.classification !== 'book' && (
@@ -350,21 +275,9 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                   }`}
                 >
                   {msg.role === 'assistant' && (
-                    <div className="flex items-center justify-between gap-2 mb-0.5">
-                      <span className="text-[10px] font-semibold text-accent">
-                        {msg.source === 'gemini' ? 'Gemini Coach (Terikat Stockfish)' : 'Ringkasan Stockfish Offline'}
-                      </span>
-                      {speechSupported && (
-                        <button
-                          type="button"
-                          onClick={() => handleSpeakText(msg.content)}
-                          className="text-slate-400 hover:text-accent"
-                          title="Bacakan jawaban"
-                        >
-                          <Volume2 className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
+                    <span className="block text-[10px] font-semibold text-accent mb-0.5">
+                      {msg.source === 'gemini' ? 'Gemini Coach (Terikat Stockfish)' : 'Ringkasan Stockfish Offline'}
+                    </span>
                   )}
                   {msg.content}
                 </div>
@@ -372,7 +285,6 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             </div>
           )}
 
-          {/* Quick prompts */}
           <div className="flex flex-wrap gap-1.5">
             {QUICK_QUESTIONS.map((q) => (
               <button

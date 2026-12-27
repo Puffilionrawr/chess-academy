@@ -19,14 +19,12 @@ import {
 } from 'lucide-react';
 import { ACADEMY_LESSONS } from '../data/curriculum';
 import type { AcademyLesson, BoardArrow, LessonCategory, PieceType } from '../types/chess';
-import { playBoardSound } from '../utils/chessHelpers';
 import type { AcademyProgress } from '../utils/storage';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
 
 interface AcademyViewProps {
   progress: AcademyProgress;
   boardTheme: BoardTheme;
-  soundEnabled: boolean;
   onMarkDrillSolved: (drillId: string, lessonId: string) => void;
   onMarkLessonCompleted: (lessonId: string) => void;
   onOpenExplorer?: () => void;
@@ -72,7 +70,6 @@ const LEVEL_COLORS: Record<AcademyLesson['level'], string> = {
 export const AcademyView: React.FC<AcademyViewProps> = ({
   progress,
   boardTheme,
-  soundEnabled,
   onMarkDrillSolved,
   onMarkLessonCompleted,
   onOpenExplorer,
@@ -121,10 +118,9 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     }
     const timer = window.setTimeout(() => {
       setDemoStepIdx((prev) => prev + 1);
-      if (soundEnabled) playBoardSound('move');
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [isAutoPlaying, demoStepIdx, activeLesson, soundEnabled]);
+  }, [isAutoPlaying, demoStepIdx, activeLesson]);
 
   const demoBoardState = useMemo(() => {
     if (!activeLesson) {
@@ -181,7 +177,6 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       setDrillFeedback(
         `Langkah ${legal.san} belum optimal untuk tujuan latihan ini. Evaluasi ulang ancaman dan prinsip materinya, atau klik Petunjuk.`
       );
-      if (soundEnabled) playBoardSound('error');
       return false;
     }
 
@@ -196,13 +191,11 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       setDrillStatus('solved');
       setDrillFeedback(activeDrill.successExplanation);
       setDrillPly(activeDrill.solutionUci.length);
-      if (soundEnabled) playBoardSound('success');
       onMarkDrillSolved(activeDrill.id, activeLesson.id);
       return true;
     }
 
     // Play opponent's automatic response after a short beat
-    if (soundEnabled) playBoardSound(legal.captured ? 'capture' : 'move');
     setDrillStatus('playing');
     setDrillFeedback(`Bagus (${legal.san})! Lanjutkan perhitunganmu setelah balasan lawan...`);
     const nextOppPly = drillPly + 1;
@@ -221,7 +214,6 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
         setDrillFen(oppChess.fen());
         setDrillLastMove({ from: oppMove.from, to: oppMove.to });
         setDrillPly(nextOppPly + 1);
-        if (soundEnabled) playBoardSound(oppMove.captured ? 'capture' : 'move');
       }
     }, 420);
 

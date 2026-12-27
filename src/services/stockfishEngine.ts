@@ -21,6 +21,8 @@ interface ParsedInfoLine {
   pvUci: string[];
 }
 
+const SF19_FULL_WASM_CDN = 'https://unpkg.com/stockfish@19.0.2/bin/stockfish-19-single.wasm';
+
 function isWasmSupported(): boolean {
   try {
     return (
@@ -34,6 +36,10 @@ function isWasmSupported(): boolean {
 
 function getWorkerScriptUrl(variant: EngineVariant): string {
   const wasmOk = isWasmSupported();
+  if (variant === 'sf19-full' && wasmOk) {
+    const baseWorker = new URL('stockfish/stockfish-19-single.js', document.baseURI).toString();
+    return `${baseWorker}#${encodeURIComponent(SF19_FULL_WASM_CDN)}`;
+  }
   if (variant === 'sf19-nnue' && wasmOk) {
     return new URL('stockfish/stockfish-19-lite-single.js', document.baseURI).toString();
   }
@@ -49,7 +55,6 @@ function parseUciInfo(line: string, turn: 'w' | 'b'): ParsedInfoLine | null {
   if (!line.startsWith('info ') || !line.includes(' pv ') || !line.includes(' score ')) {
     return null;
   }
-  // Skip aspiration-window fail-high / fail-low bound lines so exact scores are preserved
   if (line.includes(' lowerbound ') || line.includes(' upperbound ')) {
     return null;
   }
@@ -76,9 +81,6 @@ function parseUciInfo(line: string, turn: 'w' | 'b'): ParsedInfoLine | null {
   return { multipv, depth, score, pvUci };
 }
 
-/**
- * Single serialized Stockfish Web Worker instance with clean promise queuing and UCI handshake.
- */
 class StockfishWorkerClient {
   private worker: Worker | null = null;
   private readyPromise: Promise<void> | null = null;
@@ -105,7 +107,18 @@ class StockfishWorkerClient {
     if (this.readyPromise) return this.readyPromise;
 
     this.readyPromise = this.bootWorker(this.variant).catch(async (primaryErr) => {
-      // Automatic fallback from Stockfish 19 NNUE to Stockfish 10 fast if browser lacks newer WASM support
+      // Automatic fallback cascade: sf19-full -> sf19-nnue -> sf10-fast
+      if (this.variant === 'sf19-full') {
+        this.terminate();
+        this.variant = 'sf19-nnue';
+        try {
+          return await this.bootWorker('sf19-nnue');
+        } catch {
+          this.terminate();
+          this.variant = 'sf10-fast';
+          return this.bootWorker('sf10-fast');
+        }
+      }
       if (this.variant === 'sf19-nnue') {
         this.terminate();
         this.variant = 'sf10-fast';
@@ -125,11 +138,13 @@ class StockfishWorkerClient {
         this.worker = worker;
 
         let settled = false;
+        // Larger timeout for 99 MB Full NNUE initial CDN download
+        const timeoutMs = variant === 'sf19-full' ? 75000 : 20000;
         const timeout = window.setTimeout(() => {
           if (settled) return;
           settled = true;
-          reject(new Error(`Stockfish (${variant}) timeout saat inisialisasi WebAssembly.`));
-        }, 20000);
+          reject(new Error(`Stockfish (${variant}) timeout saat memuat WebAssembly.`));
+        }, timeoutMs);
 
         let sawUciOk = false;
 
@@ -241,7 +256,7 @@ class StockfishWorkerClient {
       const lineMap = new Map<number, ParsedInfoLine>();
 
       const bestMoveUci = await new Promise<string | null>((resolve) => {
-        const safetyMs = moveTimeMs ? moveTimeMs + 4500 : 12000;
+        const safetyMs = moveTimeMs ? moveTimeMs + 5000 : 12000;
         const safetyTimer = window.setTimeout(() => {
           this.post('stop');
         }, safetyMs);
@@ -352,8 +367,10 @@ class StockfishWorkerClient {
 }
 
 /**
- * Dual-worker Stockfish service supporting hot-switching between Stockfish 19 Lite NNUE
- * and lightweight Stockfish 10 Fast WASM.
+ * Dual-worker Stockfish service supporting:
+ * - sf19-full: Stockfish 19 Full NNUE (99 MB Big Net via unpkg CDN, ~3600+ Elo, fallback to sf19-nnue)
+ * - sf19-nnue: Stockfish 19 Lite NNUE (1.87 MB local offline, ~3500 Elo)
+ * - sf10-fast: Stockfish 10 Fast (558 KB local offline, ~3100+ Elo)
  */
 class StockfishService {
   private analyzer = new StockfishWorkerClient();
@@ -362,17 +379,34 @@ class StockfishService {
   public async ensureReady(variant: EngineVariant = 'sf19-nnue'): Promise<{
     activeVariant: EngineVariant;
     engineName: string;
+    fellBack: boolean;
   }> {
+    if (variant === 'sf19-full') {
+      // Boot analyzer first so the 99 MB WASM downloads once into browser HTTP cache,
+      // then boot opponent using the resolved variant (instant cache hit, or lite fallback)
+      await this.analyzer.init('sf19-full');
+      const resolved = this.analyzer.getVariant();
+      await this.opponent.init(resolved);
+      return {
+        activeVariant: resolved,
+        engineName: this.analyzer.getEngineName(),
+        fellBack: resolved !== variant,
+      };
+    }
+
     await Promise.all([this.analyzer.init(variant), this.opponent.init(variant)]);
+    const resolved = this.analyzer.getVariant();
     return {
-      activeVariant: this.analyzer.getVariant(),
+      activeVariant: resolved,
       engineName: this.analyzer.getEngineName(),
+      fellBack: resolved !== variant,
     };
   }
 
   public async switchVariant(variant: EngineVariant): Promise<{
     activeVariant: EngineVariant;
     engineName: string;
+    fellBack: boolean;
   }> {
     this.analyzer.terminate();
     this.opponent.terminate();

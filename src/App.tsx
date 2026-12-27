@@ -19,9 +19,11 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Scale,
   Settings,
   Swords,
   Undo2,
+  X,
 } from 'lucide-react';
 import { ACADEMY_LESSONS } from './data/curriculum';
 import { detectOpening, isMoveInOpeningBook } from './data/openings';
@@ -47,6 +49,7 @@ import type {
   MoveRecord,
   PieceColor,
   PieceType,
+  PremoveAction,
   SavedGameSummary,
 } from './types/chess';
 import {
@@ -56,11 +59,10 @@ import {
   classifyMove,
   computeAverageAccuracy,
   formatEngineScore,
-  playBoardSound,
   scoreToSideCp,
   scoreToSideWinPct,
 } from './utils/chessHelpers';
-import { speakCoachText, stopCoachSpeech } from './utils/coachSpeech';
+import { evaluateFideStatus } from './utils/fideRules';
 import {
   type AcademyProgress,
   deleteSavedGame,
@@ -97,35 +99,6 @@ function emptyClassificationCounts(): Record<MoveClassification, number> {
   };
 }
 
-function getGameOverInfo(chess: Chess, playerColor: PieceColor): {
-  over: boolean;
-  result: SavedGameSummary['result'];
-  reason: string;
-} {
-  if (!chess.isGameOver()) {
-    return { over: false, result: 'unfinished', reason: '' };
-  }
-  if (chess.isCheckmate()) {
-    const winner: PieceColor = chess.turn() === 'w' ? 'b' : 'w';
-    const playerWon = winner === playerColor;
-    return {
-      over: true,
-      result: playerWon ? 'win' : 'loss',
-      reason: playerWon ? 'Skakmat! Kamu memenangkan partai.' : 'Skakmat oleh Stockfish.',
-    };
-  }
-  if (chess.isStalemate()) {
-    return { over: true, result: 'draw', reason: 'Remis karena Pat (Stalemate).' };
-  }
-  if (chess.isThreefoldRepetition()) {
-    return { over: true, result: 'draw', reason: 'Remis karena pengulangan posisi 3 kali.' };
-  }
-  if (chess.isInsufficientMaterial()) {
-    return { over: true, result: 'draw', reason: 'Remis karena materi tidak mencukupi untuk skakmat.' };
-  }
-  return { over: true, result: 'draw', reason: 'Remis (aturan 50 langkah / posisi seri).' };
-}
-
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('play');
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -133,14 +106,15 @@ export function App() {
   const [savedGames, setSavedGames] = useState<SavedGameSummary[]>(() => loadSavedGames());
   const [academyProgress, setAcademyProgress] = useState<AcademyProgress>(() => loadAcademyProgress());
 
-  // Engine readiness & variant state (#4)
+  // Engine readiness & variant state
   const [engineStatus, setEngineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [engineError, setEngineError] = useState<string | null>(null);
   const [activeEngineName, setActiveEngineName] = useState<string>('Stockfish');
   const [activeEngineVariant, setActiveEngineVariant] = useState<EngineVariant>(settings.engineVariant);
+  const [engineFallbackNotice, setEngineFallbackNotice] = useState<string | null>(null);
 
   // Active game setup
-  const [difficulty, setDifficulty] = useState<DifficultyPreset>(DIFFICULTY_PRESETS[2]); // Klub 1450 default
+  const [difficulty, setDifficulty] = useState<DifficultyPreset>(DIFFICULTY_PRESETS[2]);
   const [playerColor, setPlayerColor] = useState<PieceColor>('w');
   const [boardOrientation, setBoardOrientation] = useState<PieceColor>('w');
 
@@ -152,6 +126,9 @@ export function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState<EngineAnalysis | null>(null);
   const [showHintArrow, setShowHintArrow] = useState(false);
+
+  // Premove queue (#1)
+  const [queuedPremove, setQueuedPremove] = useState<PremoveAction | null>(null);
 
   // Post-game / Review state
   const [gameOverState, setGameOverState] = useState<{
@@ -165,24 +142,31 @@ export function App() {
   const [chatMessages, setChatMessages] = useState<CoachChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
 
-  // Refs to prevent stale async callbacks across New Game / Undo / Review
+  // Refs to prevent stale async callbacks
   const sessionNonceRef = useRef<number>(1);
   const preMoveAnalysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
   const movesRef = useRef<MoveRecord[]>([]);
   const settingsRef = useRef<AppSettings>(settings);
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
   const bootVariantInitializedRef = useRef<boolean>(false);
+  const queuedPremoveRef = useRef<PremoveAction | null>(null);
+  const executePlayerMoveRef = useRef<
+    ((from: string, to: string, promotion?: PieceType) => boolean) | null
+  >(null);
 
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
 
   useEffect(() => {
+    queuedPremoveRef.current = queuedPremove;
+  }, [queuedPremove]);
+
+  useEffect(() => {
     settingsRef.current = settings;
     saveSettings(settings);
   }, [settings]);
 
-  // Dynamic UI theme synced to boardTheme (#7)
   useEffect(() => {
     document.documentElement.dataset.theme = settings.boardTheme;
   }, [settings.boardTheme]);
@@ -195,6 +179,7 @@ export function App() {
 
     setEngineStatus('loading');
     setEngineError(null);
+    setEngineFallbackNotice(null);
     preMoveAnalysisCacheRef.current.clear();
 
     const bootPromise = isInitialBoot
@@ -202,10 +187,15 @@ export function App() {
       : stockfishService.switchVariant(settings.engineVariant);
 
     bootPromise
-      .then(async ({ activeVariant, engineName }) => {
+      .then(async ({ activeVariant, engineName, fellBack }) => {
         if (!active) return;
         setActiveEngineVariant(activeVariant);
         setActiveEngineName(engineName);
+        if (fellBack) {
+          setEngineFallbackNotice(
+            `Gagal memuat ${settings.engineVariant === 'sf19-full' ? 'Stockfish 19 Full NNUE (CDN 99 MB)' : settings.engineVariant}; otomatis menggunakan fallback lokal (${activeVariant}).`
+          );
+        }
         setEngineStatus('ready');
 
         const targetFen =
@@ -238,7 +228,7 @@ export function App() {
     };
   }, [settings.engineVariant]);
 
-  // Keyboard navigation for moves (Left/Right arrow)
+  // Keyboard navigation for moves
   useEffect(() => {
     if (activeTab !== 'play') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -275,6 +265,12 @@ export function App() {
       return new Chess();
     }
   }, [displayedFen]);
+
+  // Full official FIDE status across complete game FEN history (#2)
+  const liveFideStatus = useMemo(() => {
+    const fens = [START_FEN, ...moves.map((m) => m.fenAfter)];
+    return evaluateFideStatus(fens);
+  }, [moves]);
 
   const sanHistoryUpToView = useMemo(
     () => moves.slice(0, viewPly).map((m) => m.san),
@@ -378,9 +374,6 @@ export function App() {
           m.ply === record.ply ? { ...m, aiCoach: text, aiLoading: false, aiError: undefined } : m
         )
       );
-      if (settingsRef.current.coachVoiceEnabled && settingsRef.current.coachMode === 'realtime') {
-        speakCoachText(text);
-      }
     } catch (err) {
       if (sessionNonce !== undefined && sessionNonceRef.current !== sessionNonce) return;
       const msg = err instanceof Error ? err.message : 'Gagal memuat penjelasan Gemini.';
@@ -404,7 +397,7 @@ export function App() {
       preMoveAnalysisCacheRef.current.set(fen, analysis);
       setLiveAnalysis(analysis);
     } catch {
-      // Ignore transient errors on cancelled sessions
+      // Ignore cancelled sessions
     } finally {
       if (sessionNonceRef.current === sessionNonce) {
         setIsAnalyzing(false);
@@ -432,8 +425,8 @@ export function App() {
         }
 
         const elapsed = Date.now() - startedAt;
-        if (elapsed < 320) {
-          await new Promise((r) => window.setTimeout(r, 320 - elapsed));
+        if (elapsed < 300) {
+          await new Promise((r) => window.setTimeout(r, 300 - elapsed));
           if (sessionNonceRef.current !== sessionNonce) return;
         }
 
@@ -496,27 +489,54 @@ export function App() {
           deterministicCoach: `Stockfish (${activeDiff.name}) merespons dengan ${botMove.san}.`,
         };
 
-        if (settingsRef.current.soundEnabled) {
-          if (chess.isCheck()) playBoardSound('check');
-          else if (botMove.san === 'O-O' || botMove.san === 'O-O-O') playBoardSound('castle');
-          else if (botMove.captured) playBoardSound('capture');
-          else playBoardSound('move');
-        }
-
-        setMoves((prev) => [...prev, botRecord]);
+        const updatedWithBot = [...currentMovesSnapshot, botRecord];
+        movesRef.current = updatedWithBot;
+        setMoves(updatedWithBot);
         setViewPly(botPly);
         setIsBotThinking(false);
 
-        const over = getGameOverInfo(chess, pColor);
-        if (over.over) {
-          setGameOverState({ result: over.result, reason: over.reason });
+        // Official FIDE termination check across complete FEN history (#2)
+        const allFens = [START_FEN, ...updatedWithBot.map((m) => m.fenAfter)];
+        const fide = evaluateFideStatus(allFens);
+        if (fide.isAutomaticOver) {
+          setQueuedPremove(null);
+          const result: SavedGameSummary['result'] =
+            fide.outcome === 'checkmate'
+              ? fide.winner === pColor
+                ? 'win'
+                : 'loss'
+              : 'draw';
+          const fullReason = fide.articleRef ? `${fide.reason} (${fide.articleRef})` : fide.reason;
+          setGameOverState({ result, reason: fullReason });
           setIsReviewMode(true);
           window.setTimeout(() => {
-            persistGame(movesRef.current, over.result, over.reason, pColor, activeDiff);
-          }, 500);
+            persistGame(movesRef.current, result, fullReason, pColor, activeDiff);
+          }, 400);
           return;
         }
 
+        // Execute queued premove immediately if legal on the resulting board (#1)
+        const pendingPm = queuedPremoveRef.current;
+        if (pendingPm) {
+          setQueuedPremove(null);
+          queuedPremoveRef.current = null;
+
+          const checkChess = new Chess(fenAfterBot);
+          const legalMatch = checkChess
+            .moves({ square: pendingPm.from as never, verbose: true })
+            .find((m) => m.to === pendingPm.to);
+
+          if (legalMatch) {
+            const autoPromo: PieceType | undefined = legalMatch.isPromotion() ? 'q' : undefined;
+            window.setTimeout(() => {
+              if (sessionNonceRef.current !== sessionNonce) return;
+              executePlayerMoveRef.current?.(pendingPm.from, pendingPm.to, autoPromo);
+            }, 35);
+            return;
+          }
+        }
+
+        // No premove executed -> pre-analyze player's upcoming turn
         setIsAnalyzing(true);
         const postBotAnalysis = await stockfishService.analyzePosition(fenAfterBot, {
           depth: 12,
@@ -553,7 +573,6 @@ export function App() {
       const nextColor = customColor ?? playerColor;
       const nextDiff = customDiff ?? difficulty;
 
-      stopCoachSpeech();
       sessionNonceRef.current += 1;
       const nonce = sessionNonceRef.current;
       currentGameIdRef.current = `game-${Date.now()}`;
@@ -562,8 +581,10 @@ export function App() {
       setDifficulty(nextDiff);
       setBoardOrientation(nextColor);
       setMoves([]);
+      movesRef.current = [];
       setViewPly(0);
       setFocusedMovePly(null);
+      setQueuedPremove(null);
       setGameOverState(null);
       setIsReviewMode(false);
       setReviewMetaLabel(null);
@@ -584,10 +605,8 @@ export function App() {
     [playerColor, difficulty, playBotTurn, preAnalyzePosition]
   );
 
-  // Launch a practice game vs Stockfish starting directly from an Opening Explorer line (#6)
   const handlePracticeFromExplorer = useCallback(
     async (_targetFen: string, sanMoves: string[], preferredOrientation: PieceColor) => {
-      stopCoachSpeech();
       sessionNonceRef.current += 1;
       const nonce = sessionNonceRef.current;
       currentGameIdRef.current = `game-${Date.now()}`;
@@ -629,7 +648,7 @@ export function App() {
           to: m.to,
           fenBefore,
           fenAfter,
-          isPlayerMove: false, // Opening seed moves aren't counted against player accuracy
+          isPlayerMove: false,
           evalBefore: { cp: 20, mate: null },
           evalAfter: { cp: 20, mate: null },
           bestMoveUci: uci,
@@ -647,9 +666,11 @@ export function App() {
       const openingInfo = detectOpening(runningSan);
       setPlayerColor(preferredOrientation);
       setBoardOrientation(preferredOrientation);
+      movesRef.current = seededMoves;
       setMoves(seededMoves);
       setViewPly(seededMoves.length);
       setFocusedMovePly(seededMoves.length > 0 ? seededMoves.length : null);
+      setQueuedPremove(null);
       setGameOverState(null);
       setIsReviewMode(false);
       setReviewMetaLabel(
@@ -668,14 +689,24 @@ export function App() {
       await stockfishService.newGame();
       if (sessionNonceRef.current !== nonce) return;
 
-      const finalFen = chess.fen();
-      if (chess.isGameOver()) {
-        const over = getGameOverInfo(chess, preferredOrientation);
-        setGameOverState({ result: over.result, reason: over.reason });
+      const allFens = [START_FEN, ...seededMoves.map((m) => m.fenAfter)];
+      const fide = evaluateFideStatus(allFens);
+      if (fide.isAutomaticOver) {
+        const result: SavedGameSummary['result'] =
+          fide.outcome === 'checkmate'
+            ? fide.winner === preferredOrientation
+              ? 'win'
+              : 'loss'
+            : 'draw';
+        setGameOverState({
+          result,
+          reason: fide.articleRef ? `${fide.reason} (${fide.articleRef})` : fide.reason,
+        });
         setIsReviewMode(true);
         return;
       }
 
+      const finalFen = chess.fen();
       if (chess.turn() !== preferredOrientation) {
         void playBotTurn(finalFen, seededMoves, difficulty, preferredOrientation, nonce);
       } else {
@@ -691,7 +722,9 @@ export function App() {
         return false;
       }
 
-      const fenBefore = currentLiveFen;
+      const currentSnapshot = movesRef.current;
+      const fenBefore =
+        currentSnapshot.length > 0 ? currentSnapshot[currentSnapshot.length - 1].fenAfter : START_FEN;
       const chess = new Chess(fenBefore);
       if (chess.turn() !== playerColor) return false;
 
@@ -700,21 +733,13 @@ export function App() {
 
       const fenAfter = chess.fen();
       const playedUci = `${from}${to}${promotion ?? ''}`;
-      const currentSnapshot = movesRef.current;
       const playerPly = currentSnapshot.length + 1;
       const moveNumber = Math.ceil(playerPly / 2);
       const sanHistory = [...currentSnapshot.map((m) => m.san), moveResult.san];
       const nonce = sessionNonceRef.current;
 
       setShowHintArrow(false);
-      stopCoachSpeech();
-
-      if (settingsRef.current.soundEnabled) {
-        if (chess.isCheck()) playBoardSound('check');
-        else if (moveResult.san === 'O-O' || moveResult.san === 'O-O-O') playBoardSound('castle');
-        else if (moveResult.captured) playBoardSound('capture');
-        else playBoardSound('move');
-      }
+      setQueuedPremove(null);
 
       const cachedBefore = preMoveAnalysisCacheRef.current.get(fenBefore) ?? null;
       const provisionalEvalBefore =
@@ -764,11 +789,14 @@ export function App() {
       };
 
       const nextSnapshot = [...currentSnapshot, provisionalRecord];
+      movesRef.current = nextSnapshot;
       setMoves(nextSnapshot);
       setViewPly(playerPly);
       setFocusedMovePly(playerPly);
 
-      const over = getGameOverInfo(chess, playerColor);
+      // Official FIDE termination check across complete FEN history (#2)
+      const allFensAfterPlayer = [START_FEN, ...nextSnapshot.map((m) => m.fenAfter)];
+      const fideAfterPlayer = evaluateFideStatus(allFensAfterPlayer);
 
       (async () => {
         setIsAnalyzing(true);
@@ -777,8 +805,8 @@ export function App() {
           if (!beforeAnalysis) {
             beforeAnalysis = await stockfishService.analyzePosition(fenBefore, {
               depth: 12,
-              multiPv: 1,
-              moveTimeMs: 500,
+              multiPv: 3,
+              moveTimeMs: 550,
             });
             if (sessionNonceRef.current !== nonce) return;
             preMoveAnalysisCacheRef.current.set(fenBefore, beforeAnalysis);
@@ -791,10 +819,10 @@ export function App() {
               depth: 0,
               bestMoveUci: null,
               bestMoveSan: null,
-              score: { cp: null, mate: playerColor === 'w' ? 0 : -0 },
+              score: { cp: null, mate: playerColor === 'w' ? 1 : -1 },
               lines: [],
             };
-          } else if (chess.isGameOver()) {
+          } else if (fideAfterPlayer.isAutomaticOver) {
             afterAnalysis = {
               fen: fenAfter,
               depth: 0,
@@ -813,9 +841,7 @@ export function App() {
           if (sessionNonceRef.current !== nonce) return;
 
           const evalBefore = beforeAnalysis.score;
-          const evalAfter = chess.isCheckmate()
-            ? { cp: null, mate: playerColor === 'w' ? 1 : -1 }
-            : afterAnalysis.score;
+          const evalAfter = afterAnalysis.score;
 
           const winBefore = scoreToSideWinPct(evalBefore, playerColor);
           const winAfter = chess.isCheckmate() ? 100 : scoreToSideWinPct(evalAfter, playerColor);
@@ -824,6 +850,15 @@ export function App() {
           const cpBefore = scoreToSideCp(evalBefore, playerColor);
           const cpAfter = chess.isCheckmate() ? 10000 : scoreToSideCp(evalAfter, playerColor);
           const cpLoss = Math.max(0, cpBefore - cpAfter);
+
+          const secondBestGapCp =
+            beforeAnalysis.lines.length >= 2
+              ? Math.max(
+                  0,
+                  scoreToSideCp(beforeAnalysis.lines[0].score, playerColor) -
+                    scoreToSideCp(beforeAnalysis.lines[1].score, playerColor)
+                )
+              : 0;
 
           const inBook = isMoveInOpeningBook(sanHistory);
           const facts = extractTacticalFacts({
@@ -840,9 +875,12 @@ export function App() {
             bestMoveSan: beforeAnalysis.bestMoveSan,
           });
 
-          const isPotentialSacrifice =
-            facts.playerHangingPiecesAfter.some((h) => h.square === to && h.value >= 3) &&
-            winProbLoss <= 1.5;
+          const isSimpleRecapture =
+            moveResult.captured !== undefined &&
+            !facts.playerHangingPiecesAfter.some((h) => h.square === to);
+          const isSacrifice =
+            !isSimpleRecapture &&
+            facts.playerHangingPiecesAfter.some((h) => h.square === to && h.value >= 3);
 
           const classification = chess.isCheckmate()
             ? 'best'
@@ -852,8 +890,10 @@ export function App() {
                 winProbLoss,
                 cpLoss,
                 inBook,
-                isSacrifice: isPotentialSacrifice,
+                isSacrifice,
+                evalBeforeSideCp: cpBefore,
                 evalAfterSideCp: cpAfter,
+                secondBestGapCp,
               });
 
           const bestLineSan =
@@ -889,24 +929,30 @@ export function App() {
 
           setMoves((prev) => prev.map((m) => (m.ply === playerPly ? finalizedRecord : m)));
 
-          if (over.over) {
-            setGameOverState({ result: over.result, reason: over.reason });
+          if (fideAfterPlayer.isAutomaticOver) {
+            const result: SavedGameSummary['result'] =
+              fideAfterPlayer.outcome === 'checkmate'
+                ? fideAfterPlayer.winner === playerColor
+                  ? 'win'
+                  : 'loss'
+                : 'draw';
+            const fullReason = fideAfterPlayer.articleRef
+              ? `${fideAfterPlayer.reason} (${fideAfterPlayer.articleRef})`
+              : fideAfterPlayer.reason;
+            setGameOverState({ result, reason: fullReason });
             setIsReviewMode(true);
             window.setTimeout(() => {
-              persistGame(movesRef.current, over.result, over.reason, playerColor, difficulty);
+              persistGame(movesRef.current, result, fullReason, playerColor, difficulty);
             }, 250);
           }
 
           const curSettings = settingsRef.current;
-          const willAutoAskGemini =
+          if (
             curSettings.coachMode === 'realtime' &&
             Boolean(curSettings.geminiApiKey.trim()) &&
-            curSettings.autoAskGeminiOnMove;
-
-          if (willAutoAskGemini) {
+            curSettings.autoAskGeminiOnMove
+          ) {
             void requestGeminiForMove(finalizedRecord, nonce);
-          } else if (curSettings.coachVoiceEnabled && curSettings.coachMode === 'realtime') {
-            speakCoachText(deterministicCoach);
           }
         } finally {
           if (sessionNonceRef.current === nonce) {
@@ -915,7 +961,7 @@ export function App() {
         }
       })();
 
-      if (!over.over) {
+      if (!fideAfterPlayer.isAutomaticOver) {
         void playBotTurn(fenAfter, nextSnapshot, difficulty, playerColor, nonce);
       }
 
@@ -927,7 +973,6 @@ export function App() {
       gameOverState,
       isReviewMode,
       isViewingLatest,
-      currentLiveFen,
       playerColor,
       difficulty,
       playBotTurn,
@@ -936,12 +981,32 @@ export function App() {
     ]
   );
 
+  // Keep latest player move callback accessible for premove execution
+  useEffect(() => {
+    executePlayerMoveRef.current = handlePlayerMove;
+  }, [handlePlayerMove]);
+
+  // Claim FIDE Draw (3-fold repetition Art. 9.2 or 50-move rule Art. 9.3) (#2)
+  const handleClaimFideDraw = (kind: 'threefold' | 'fifty-move') => {
+    if (gameOverState || isReviewMode) return;
+    sessionNonceRef.current += 1;
+    setIsBotThinking(false);
+    setQueuedPremove(null);
+    const reason =
+      kind === 'threefold'
+        ? `Remis diklaim: Pengulangan Posisi ${liveFideStatus.claim.repetitionCount} Kali (FIDE Pasal 9.2).`
+        : `Remis diklaim: Aturan 50 Langkah (${liveFideStatus.claim.fullMovesWithoutProgress} langkah tanpa gerak pion atau penangkapan, FIDE Pasal 9.3).`;
+    setGameOverState({ result: 'draw', reason });
+    setIsReviewMode(true);
+    persistGame(movesRef.current, 'draw', reason, playerColor, difficulty);
+  };
+
   const handleUndo = () => {
     if (moves.length === 0 || isReviewMode || settings.coachMode === 'exam') return;
-    stopCoachSpeech();
     sessionNonceRef.current += 1;
     const nonce = sessionNonceRef.current;
     setIsBotThinking(false);
+    setQueuedPremove(null);
     setShowHintArrow(false);
 
     const nextMoves = [...moves];
@@ -952,6 +1017,7 @@ export function App() {
       nextMoves.pop();
     }
 
+    movesRef.current = nextMoves;
     setMoves(nextMoves);
     setViewPly(nextMoves.length);
     setFocusedMovePly(nextMoves.length > 0 ? nextMoves[nextMoves.length - 1].ply : null);
@@ -963,9 +1029,9 @@ export function App() {
 
   const handleEndAndReview = () => {
     if (moves.length === 0) return;
-    stopCoachSpeech();
     sessionNonceRef.current += 1;
     setIsBotThinking(false);
+    setQueuedPremove(null);
     setIsReviewMode(true);
     const finalRes = gameOverState ?? {
       result: 'unfinished' as const,
@@ -976,14 +1042,15 @@ export function App() {
   };
 
   const handleOpenSavedReview = (game: SavedGameSummary) => {
-    stopCoachSpeech();
     sessionNonceRef.current += 1;
     currentGameIdRef.current = game.id;
+    movesRef.current = game.moves;
     setMoves(game.moves);
     setPlayerColor(game.playerColor);
     setBoardOrientation(game.playerColor);
     setViewPly(game.moves.length);
     setFocusedMovePly(game.moves.length > 0 ? game.moves[game.moves.length - 1].ply : null);
+    setQueuedPremove(null);
     setGameOverState({ result: game.result, reason: game.resultReason });
     setIsReviewMode(true);
     setReviewMetaLabel(`Review Partai: vs Stockfish ${game.difficultyName} (${game.difficultyElo})`);
@@ -1043,9 +1110,6 @@ export function App() {
             source: 'gemini',
           },
         ]);
-        if (settingsRef.current.coachVoiceEnabled) {
-          speakCoachText(answer);
-        }
       } else {
         const chess = new Chess(displayedFen);
         const turn = chess.turn();
@@ -1207,7 +1271,6 @@ export function App() {
     []
   );
 
-  // Instant board-only scrub preview (used while dragging AdvantageChart — zero Stockfish flood!) (#10)
   const previewPlyOnly = useCallback((ply: number) => {
     setViewPly(ply);
     setFocusedMovePly(ply > 0 ? ply : null);
@@ -1219,7 +1282,6 @@ export function App() {
     }
   }, []);
 
-  // Full jump (on click / keyboard / scrub release) -> runs Stockfish once if uncached
   const jumpToMovePly = useCallback(
     (ply: number) => {
       previewPlyOnly(ply);
@@ -1240,32 +1302,45 @@ export function App() {
     isViewingLatest &&
     displayedChess.turn() === playerColor;
 
+  const canPremoveNow =
+    engineStatus === 'ready' &&
+    !gameOverState &&
+    !isReviewMode &&
+    isViewingLatest &&
+    displayedChess.turn() !== playerColor;
+
   const engineBadgeLabel =
     engineStatus === 'loading'
-      ? 'Memuat WASM...'
+      ? settings.engineVariant === 'sf19-full'
+        ? 'Unduh SF 19 Full...'
+        : 'Memuat WASM...'
       : engineStatus === 'error'
       ? 'Engine Gagal'
+      : activeEngineVariant === 'sf19-full'
+      ? 'SF 19 Full'
       : activeEngineVariant === 'sf19-nnue'
-      ? 'SF 19 NNUE'
-      : 'SF 10 Cepat';
+      ? 'SF 19 Lite'
+      : 'SF 10';
 
   return (
     <div className="min-h-screen ui-canvas text-slate-100 flex flex-col">
       {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b ui-header backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl ui-brand-badge flex items-center justify-center shadow-lg text-white font-black text-lg">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-9 h-9 rounded-xl ui-brand-badge flex items-center justify-center shadow-lg text-white font-black text-lg shrink-0">
               ♞
             </div>
             <div className="leading-tight">
-              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white">Karsa Catur</h1>
-              <p className="text-[11px] text-slate-400 hidden sm:block">Stockfish WASM + Hybrid AI Coach</p>
+              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap">
+                Karsa Catur
+              </h1>
+              <p className="text-[11px] text-slate-400 hidden xl:block whitespace-nowrap">
+                Stockfish WASM + Hybrid AI Coach
+              </p>
             </div>
           </div>
 
-          {/* Center Tabs */}
           <nav className="flex items-center gap-1 ui-surface border p-1 rounded-xl">
             <button
               type="button"
@@ -1317,11 +1392,10 @@ export function App() {
             </button>
           </nav>
 
-          {/* Right Status + Settings */}
           <div className="flex items-center gap-2">
             <div
               title={activeEngineName}
-              className={`hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-lg border ${
+              className={`hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${
                 engineStatus === 'ready'
                   ? 'bg-accent-soft border-accent text-accent-light'
                   : engineStatus === 'error'
@@ -1330,11 +1404,11 @@ export function App() {
               }`}
             >
               {engineStatus === 'loading' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : engineStatus === 'ready' ? (
-                <Cpu className="w-3.5 h-3.5" />
+                <Cpu className="w-3.5 h-3.5 shrink-0" />
               ) : (
-                <AlertCircle className="w-3.5 h-3.5" />
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               )}
               <span>{engineBadgeLabel}</span>
             </div>
@@ -1342,7 +1416,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="relative px-3 py-2 rounded-xl ui-surface hover:border-accent border text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="relative px-3 py-2 rounded-xl ui-surface hover:border-accent border text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Settings className="w-4 h-4" />
               <span className="hidden sm:inline">Pengaturan</span>
@@ -1357,7 +1431,6 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Content Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-5">
         {engineError && activeTab === 'play' && (
           <div className="mb-4 rounded-xl bg-rose-500/15 border border-rose-500/40 p-3.5 text-sm text-rose-200 flex items-center gap-2">
@@ -1425,7 +1498,6 @@ export function App() {
                         ? 'btn-accent'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
-                    title="Evaluasi dan penjelasan AI tampil langsung di setiap langkah"
                   >
                     <Eye className="w-3.5 h-3.5" />
                     Mode Latihan
@@ -1438,7 +1510,6 @@ export function App() {
                         ? 'bg-amber-600 text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
-                    title="Sembunyikan evaluasi saat bermain, buka analisis lengkap saat Review"
                   >
                     <EyeOff className="w-3.5 h-3.5" />
                     Mode Ujian
@@ -1490,7 +1561,7 @@ export function App() {
                         {isBotThinking ? (
                           <span className="text-accent inline-flex items-center gap-1">
                             <Loader2 className="w-3 h-3 animate-spin" />
-                            Sedang menghitung langkah...
+                            Sedang berpikir (kamu bisa pasang premove sekarang)...
                           </span>
                         ) : (
                           difficulty.description
@@ -1503,7 +1574,61 @@ export function App() {
                   </span>
                 </div>
 
-                {/* History Inspection Notice */}
+                {/* Official FIDE Draw Claim Banner (#2) */}
+                {!gameOverState &&
+                  !isReviewMode &&
+                  (liveFideStatus.claim.canClaimThreefold || liveFideStatus.claim.canClaimFiftyMove) && (
+                    <div className="rounded-xl bg-amber-500/15 border border-amber-500/45 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100 max-w-[600px] mx-auto lg:mx-0">
+                      <span className="inline-flex items-center gap-2 font-medium">
+                        <Scale className="w-4 h-4 text-amber-400 shrink-0" />
+                        {liveFideStatus.claim.canClaimThreefold
+                          ? `Posisi identik terulang ${liveFideStatus.claim.repetitionCount}x (FIDE Pasal 9.2).`
+                          : `Sudah ${liveFideStatus.claim.fullMovesWithoutProgress} langkah tanpa gerak pion/tangkapan (FIDE Pasal 9.3).`}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {liveFideStatus.claim.canClaimThreefold && (
+                          <button
+                            type="button"
+                            onClick={() => handleClaimFideDraw('threefold')}
+                            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                          >
+                            Klaim Remis (3x)
+                          </button>
+                        )}
+                        {liveFideStatus.claim.canClaimFiftyMove && (
+                          <button
+                            type="button"
+                            onClick={() => handleClaimFideDraw('fifty-move')}
+                            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                          >
+                            Klaim Remis (50 Langkah)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                {/* Queued Premove Status Banner (#1) */}
+                {queuedPremove && (
+                  <div className="rounded-xl bg-rose-500/15 border border-rose-500/45 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-rose-200 max-w-[600px] mx-auto lg:mx-0">
+                    <span>
+                      Premove terjadwal:{' '}
+                      <strong className="font-mono text-white">
+                        {queuedPremove.from} → {queuedPremove.to}
+                      </strong>{' '}
+                      (otomatis dieksekusi jika legal setelah lawan melangkah).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQueuedPremove(null)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600/30 hover:bg-rose-600/50 text-rose-100 font-semibold"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Batal
+                    </button>
+                  </div>
+                )}
+
                 {!isViewingLatest && (
                   <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200 max-w-[600px] mx-auto lg:mx-0">
                     <span>
@@ -1537,6 +1662,10 @@ export function App() {
                       orientation={boardOrientation}
                       interactive={canInteractWithBoard}
                       allowedMoveColor={playerColor}
+                      allowPremove={canPremoveNow}
+                      premoveColor={playerColor}
+                      queuedPremove={queuedPremove}
+                      onQueuePremove={setQueuedPremove}
                       lastMove={viewedMove ? { from: viewedMove.from, to: viewedMove.to } : null}
                       moveBadge={boardMoveBadge}
                       arrows={boardArrows}
@@ -1546,23 +1675,31 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Bottom Player Strip (User) */}
+                {/* Bottom Player Strip (User) + FIDE 50-move clock indicator */}
                 <div className="flex items-center justify-between px-3 py-2 rounded-xl ui-surface border max-w-[600px] mx-auto lg:mx-0">
                   <div className="flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded-lg bg-accent-soft border border-accent flex items-center justify-center text-accent-light font-bold text-xs">
                       ANDA
                     </div>
                     <div>
-                      <div className="text-xs sm:text-sm font-bold text-white">
-                        Pemain ({playerColor === 'w' ? 'Putih' : 'Hitam'})
+                      <div className="text-xs sm:text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                        <span>Pemain ({playerColor === 'w' ? 'Putih' : 'Hitam'})</span>
+                        {!gameOverState && liveFideStatus.claim.fullMovesWithoutProgress >= 10 && (
+                          <span
+                            title="Aturan 50 langkah FIDE (Pasal 9.3): klaim remis di 50, remis otomatis di 75"
+                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-amber-300 border border-slate-700"
+                          >
+                            Jam 50-Langkah: {liveFideStatus.claim.fullMovesWithoutProgress}/50
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-400">
                         {gameOverState
                           ? gameOverState.reason
                           : canInteractWithBoard
-                          ? 'Giliran kamu melangkah • klik-kanan & geser untuk panah kalkulasi'
+                          ? 'Giliran kamu • klik-kanan & geser untuk panah kalkulasi'
                           : isBotThinking
-                          ? 'Menunggu balasan Stockfish...'
+                          ? 'Menunggu balasan • gerakkan buahmu sekarang untuk premove'
                           : isReviewMode
                           ? 'Mode Review Pasca-Pertandingan'
                           : 'Sedang meninjau riwayat langkah'}
@@ -1587,11 +1724,6 @@ export function App() {
                       onClick={handleUndo}
                       disabled={moves.length === 0 || isReviewMode || settings.coachMode === 'exam'}
                       className="px-3 py-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
-                      title={
-                        settings.coachMode === 'exam'
-                          ? 'Mundur dinonaktifkan pada Mode Ujian'
-                          : 'Mundur satu giliran untuk mencoba langkah lebih baik'
-                      }
                     >
                       <Undo2 className="w-3.5 h-3.5" />
                       Mundur
@@ -1638,7 +1770,7 @@ export function App() {
                   )}
                 </div>
 
-                {/* Post-Game Review Summary & Scrubbable Advantage Chart (#10) */}
+                {/* Post-Game Review Summary & Scrubbable Advantage Chart */}
                 {(isReviewMode || gameOverState) && (
                   <div className="ui-surface border border-accent rounded-2xl p-4 space-y-4 max-w-[600px] mx-auto lg:mx-0">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1703,7 +1835,6 @@ export function App() {
                   coachMode={settings.coachMode}
                   isReviewActive={isReviewMode}
                   hasGeminiKey={Boolean(settings.geminiApiKey.trim())}
-                  coachVoiceEnabled={settings.coachVoiceEnabled}
                   selectedMove={selectedCoachMove}
                   liveAnalysis={liveAnalysis}
                   isAnalyzing={isAnalyzing}
@@ -1715,9 +1846,6 @@ export function App() {
                   openingIdea={detectedOpening?.entry.idea ?? null}
                   chatMessages={chatMessages}
                   chatLoading={chatLoading}
-                  onToggleCoachVoice={() =>
-                    setSettings((s) => ({ ...s, coachVoiceEnabled: !s.coachVoiceEnabled }))
-                  }
                   onRequestGeminiForMove={(rec) => void requestGeminiForMove(rec)}
                   onAskQuestion={(q) => void handleAskCoachQuestion(q)}
                   onOpenSettings={() => setSettingsOpen(true)}
@@ -1736,7 +1864,6 @@ export function App() {
                         onClick={() => jumpToMovePly(0)}
                         disabled={viewPly === 0}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
-                        title="Awal partai"
                       >
                         <ChevronFirst className="w-3.5 h-3.5" />
                       </button>
@@ -1745,7 +1872,6 @@ export function App() {
                         onClick={() => jumpToMovePly(Math.max(0, viewPly - 1))}
                         disabled={viewPly === 0}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
-                        title="Langkah sebelumnya (Panah Kiri)"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
@@ -1754,7 +1880,6 @@ export function App() {
                         onClick={() => jumpToMovePly(Math.min(moves.length, viewPly + 1))}
                         disabled={viewPly >= moves.length}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
-                        title="Langkah berikutnya (Panah Kanan)"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
@@ -1763,7 +1888,6 @@ export function App() {
                         onClick={() => jumpToMovePly(moves.length)}
                         disabled={viewPly >= moves.length}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
-                        title="Posisi terkini"
                       >
                         <ChevronLast className="w-3.5 h-3.5" />
                       </button>
@@ -1850,7 +1974,6 @@ export function App() {
           <AcademyView
             progress={academyProgress}
             boardTheme={settings.boardTheme}
-            soundEnabled={settings.soundEnabled}
             onMarkDrillSolved={handleMarkDrillSolved}
             onMarkLessonCompleted={handleMarkLessonCompleted}
             onOpenExplorer={() => setActiveTab('explorer')}
@@ -1858,12 +1981,11 @@ export function App() {
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 3: OPENING EXPLORER DINAMIS (LICHESS API + STOCKFISH)             */}
+        {/* TAB 3: ANALISIS MANDIRI & OPENING EXPLORER                            */}
         {/* ===================================================================== */}
         {activeTab === 'explorer' && (
           <OpeningExplorerView
             boardTheme={settings.boardTheme}
-            soundEnabled={settings.soundEnabled}
             engineReady={engineStatus === 'ready'}
             onPracticePosition={(fen, sanMoves, orient) =>
               void handlePracticeFromExplorer(fen, sanMoves, orient)
@@ -1886,11 +2008,11 @@ export function App() {
         )}
       </main>
 
-      {/* Settings Modal */}
       <SettingsModal
         open={settingsOpen}
         settings={settings}
         activeEngineName={activeEngineName}
+        engineFallbackNotice={engineFallbackNotice}
         onUpdate={(next) => setSettings(next)}
         onClose={() => setSettingsOpen(false)}
       />

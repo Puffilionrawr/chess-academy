@@ -6,6 +6,7 @@ import type {
   MoveClassification,
   PieceColor,
   PieceType,
+  PremoveAction,
 } from '../types/chess';
 import { CLASSIFICATION_META } from '../utils/chessHelpers';
 import { ChessPieceSvg } from './ChessPieces';
@@ -75,6 +76,10 @@ export interface ChessBoardProps {
   orientation?: PieceColor;
   interactive?: boolean;
   allowedMoveColor?: PieceColor | 'both';
+  allowPremove?: boolean;
+  premoveColor?: PieceColor;
+  queuedPremove?: PremoveAction | null;
+  onQueuePremove?: (premove: PremoveAction | null) => void;
   lastMove?: { from: string; to: string } | null;
   moveBadge?: { square: string; classification: MoveClassification } | null;
   arrows?: BoardArrow[];
@@ -84,8 +89,8 @@ export interface ChessBoardProps {
 }
 
 function squareToSvgCenter(square: string, orientation: PieceColor): { x: number; y: number } {
-  const fileIdx = square.charCodeAt(0) - 97; // 0..7 (a..h)
-  const rankIdx = parseInt(square[1], 10) - 1; // 0..7 (1..8)
+  const fileIdx = square.charCodeAt(0) - 97;
+  const rankIdx = parseInt(square[1], 10) - 1;
   const col = orientation === 'w' ? fileIdx : 7 - fileIdx;
   const row = orientation === 'w' ? 7 - rankIdx : rankIdx;
   return {
@@ -101,11 +106,89 @@ function pickAnnotationColor(e: React.PointerEvent): BoardArrow['color'] {
   return 'amber';
 }
 
+function toSquare(file: number, rank: number): Square | null {
+  if (file < 0 || file > 7 || rank < 0 || rank > 7) return null;
+  return `${FILES[file]}${rank + 1}` as Square;
+}
+
+/**
+ * Generates geometrically reachable premove target squares (Chess.com style),
+ * allowing premove recaptures on currently occupied squares while excluding the player's own king.
+ */
+function computePremoveTargets(chess: Chess, fromSq: Square, pieceType: PieceType, color: PieceColor): Set<string> {
+  const file = fromSq.charCodeAt(0) - 97;
+  const rank = parseInt(fromSq[1], 10) - 1;
+  const targets = new Set<string>();
+
+  const addIfValid = (f: number, r: number) => {
+    const sq = toSquare(f, r);
+    if (!sq) return;
+    const occ = chess.get(sq);
+    if (occ && occ.color === color && occ.type === 'k') return;
+    targets.add(sq);
+  };
+
+  if (pieceType === 'p') {
+    const dir = color === 'w' ? 1 : -1;
+    const startRank = color === 'w' ? 1 : 6;
+    addIfValid(file, rank + dir);
+    if (rank === startRank) {
+      addIfValid(file, rank + dir * 2);
+    }
+    addIfValid(file - 1, rank + dir);
+    addIfValid(file + 1, rank + dir);
+  } else if (pieceType === 'n') {
+    const jumps = [
+      [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+      [1, -2], [1, 2], [2, -1], [2, 1],
+    ];
+    for (const [df, dr] of jumps) addIfValid(file + df, rank + dr);
+  } else if (pieceType === 'b' || pieceType === 'r' || pieceType === 'q') {
+    const dirs: [number, number][] = [];
+    if (pieceType === 'b' || pieceType === 'q') {
+      dirs.push([1, 1], [1, -1], [-1, 1], [-1, -1]);
+    }
+    if (pieceType === 'r' || pieceType === 'q') {
+      dirs.push([1, 0], [-1, 0], [0, 1], [0, -1]);
+    }
+    for (const [df, dr] of dirs) {
+      let f = file + df;
+      let r = rank + dr;
+      while (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+        addIfValid(f, r);
+        f += df;
+        r += dr;
+      }
+    }
+  } else if (pieceType === 'k') {
+    for (let df = -1; df <= 1; df++) {
+      for (let dr = -1; dr <= 1; dr++) {
+        if (df === 0 && dr === 0) continue;
+        addIfValid(file + df, rank + dr);
+      }
+    }
+    // Allow premove castling from starting king square
+    if (color === 'w' && fromSq === 'e1') {
+      addIfValid(6, 0);
+      addIfValid(2, 0);
+    } else if (color === 'b' && fromSq === 'e8') {
+      addIfValid(6, 7);
+      addIfValid(2, 7);
+    }
+  }
+
+  return targets;
+}
+
 export const ChessBoard: React.FC<ChessBoardProps> = ({
   fen,
   orientation = 'w',
   interactive = true,
   allowedMoveColor = 'both',
+  allowPremove = false,
+  premoveColor,
+  queuedPremove = null,
+  onQueuePremove,
   lastMove = null,
   moveBadge = null,
   arrows = [],
@@ -123,7 +206,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     color: PieceColor;
   } | null>(null);
 
-  // User right-click calculation arrows & highlights (Chess.com style)
   const [userArrows, setUserArrows] = useState<BoardArrow[]>([]);
   const [userHighlights, setUserHighlights] = useState<BoardSquareHighlight[]>([]);
   const [rightDrag, setRightDrag] = useState<{
@@ -132,12 +214,25 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     color: BoardArrow['color'];
   } | null>(null);
 
-  // Clear calculation annotations when board position changes
   useEffect(() => {
     setUserArrows([]);
     setUserHighlights([]);
     setRightDrag(null);
+    setSelectedSquare(null);
   }, [fen]);
+
+  // Cancel queued premove on Escape key
+  useEffect(() => {
+    if (!queuedPremove || !onQueuePremove) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onQueuePremove(null);
+        setSelectedSquare(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [queuedPremove, onQueuePremove]);
 
   const palette = BOARD_THEMES[theme];
 
@@ -149,13 +244,43 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
   }, [fen]);
 
+  const isPremoveModeActive =
+    allowPremove && premoveColor !== undefined && chess.turn() !== premoveColor && !interactive;
+
+  const canSelectForNormalMove = (sq: Square): boolean => {
+    if (!interactive) return false;
+    const piece = chess.get(sq);
+    if (!piece) return false;
+    if (piece.color !== chess.turn()) return false;
+    if (allowedMoveColor !== 'both' && piece.color !== allowedMoveColor) return false;
+    return true;
+  };
+
+  const canSelectForPremove = (sq: Square): boolean => {
+    if (!isPremoveModeActive || !premoveColor) return false;
+    const piece = chess.get(sq);
+    return Boolean(piece && piece.color === premoveColor);
+  };
+
+  const canControlPiece = (sq: Square): boolean => {
+    return canSelectForNormalMove(sq) || canSelectForPremove(sq);
+  };
+
   const activeSelectedSquare = useMemo(() => {
     if (!selectedSquare) return null;
-    const p = chess.get(selectedSquare);
-    if (!p || p.color !== chess.turn()) return null;
-    if (allowedMoveColor !== 'both' && p.color !== allowedMoveColor) return null;
-    return selectedSquare;
-  }, [selectedSquare, chess, allowedMoveColor]);
+    if (interactive) {
+      const p = chess.get(selectedSquare);
+      if (!p || p.color !== chess.turn()) return null;
+      if (allowedMoveColor !== 'both' && p.color !== allowedMoveColor) return null;
+      return selectedSquare;
+    }
+    if (isPremoveModeActive && premoveColor) {
+      const p = chess.get(selectedSquare);
+      if (!p || p.color !== premoveColor) return null;
+      return selectedSquare;
+    }
+    return null;
+  }, [selectedSquare, chess, interactive, allowedMoveColor, isPremoveModeActive, premoveColor]);
 
   const legalTargets = useMemo(() => {
     const source = dragFrom ?? activeSelectedSquare;
@@ -170,6 +295,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
     return map;
   }, [chess, activeSelectedSquare, dragFrom, interactive]);
+
+  const premoveTargets = useMemo(() => {
+    const source = dragFrom ?? activeSelectedSquare;
+    if (!source || !isPremoveModeActive || !premoveColor) return new Set<string>();
+    const p = chess.get(source);
+    if (!p || p.color !== premoveColor) return new Set<string>();
+    return computePremoveTargets(chess, source, p.type, premoveColor);
+  }, [chess, activeSelectedSquare, dragFrom, isPremoveModeActive, premoveColor]);
 
   const checkedKingSquare = useMemo(() => {
     if (!chess.isCheck()) return null;
@@ -203,7 +336,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const handleBoardPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button === 0) {
-      // Left click clears calculation annotations cleanly
       if (userArrows.length > 0 || userHighlights.length > 0) {
         setUserArrows([]);
         setUserHighlights([]);
@@ -211,20 +343,30 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       return;
     }
 
-    if (e.button === 2 && enableRightClickArrows) {
-      e.preventDefault();
-      const sq = pointToSquare(e.clientX, e.clientY);
-      if (!sq) return;
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if capture unsupported
+    if (e.button === 2) {
+      // Right-click cancels a queued premove first (Chess.com behavior)
+      if (queuedPremove && onQueuePremove) {
+        e.preventDefault();
+        onQueuePremove(null);
+        setSelectedSquare(null);
+        return;
       }
-      setRightDrag({
-        from: sq,
-        current: sq,
-        color: pickAnnotationColor(e),
-      });
+
+      if (enableRightClickArrows) {
+        e.preventDefault();
+        const sq = pointToSquare(e.clientX, e.clientY);
+        if (!sq) return;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+        setRightDrag({
+          from: sq,
+          current: sq,
+          color: pickAnnotationColor(e),
+        });
+      }
     }
   };
 
@@ -248,14 +390,12 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     setRightDrag(null);
 
     if (endSq === from) {
-      // Right-click same square -> toggle square highlight
       setUserHighlights((prev) => {
         const exists = prev.some((h) => h.square === from && h.color === color);
         if (exists) return prev.filter((h) => !(h.square === from && h.color === color));
         return [...prev.filter((h) => h.square !== from), { square: from, color }];
       });
     } else {
-      // Right-click drag -> toggle calculation arrow
       setUserArrows((prev) => {
         const exists = prev.some((a) => a.from === from && a.to === endSq);
         if (exists) return prev.filter((a) => !(a.from === from && a.to === endSq));
@@ -264,16 +404,16 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
   };
 
-  const canControlPiece = (sq: Square): boolean => {
-    if (!interactive) return false;
-    const piece = chess.get(sq);
-    if (!piece) return false;
-    if (piece.color !== chess.turn()) return false;
-    if (allowedMoveColor !== 'both' && piece.color !== allowedMoveColor) return false;
-    return true;
-  };
-
   const attemptMove = (from: Square, to: Square) => {
+    if (isPremoveModeActive) {
+      if (premoveTargets.has(to) && onQueuePremove) {
+        onQueuePremove({ from, to });
+      }
+      setSelectedSquare(null);
+      setDragFrom(null);
+      return;
+    }
+
     if (!interactive || !onMove) return;
     const moves = chess.moves({ square: from, verbose: true }).filter((m) => m.to === to);
     if (moves.length === 0) return;
@@ -295,7 +435,28 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   };
 
   const handleSquareClick = (sq: Square) => {
-    if (!interactive || pendingPromotion) return;
+    if (pendingPromotion) return;
+
+    if (isPremoveModeActive) {
+      if (activeSelectedSquare && activeSelectedSquare !== sq) {
+        if (premoveTargets.has(sq) && onQueuePremove) {
+          onQueuePremove({ from: activeSelectedSquare, to: sq });
+          setSelectedSquare(null);
+          return;
+        }
+      }
+      if (canSelectForPremove(sq)) {
+        setSelectedSquare((prev) => (prev === sq ? null : sq));
+      } else {
+        setSelectedSquare(null);
+        if (queuedPremove && onQueuePremove) {
+          onQueuePremove(null);
+        }
+      }
+      return;
+    }
+
+    if (!interactive) return;
 
     if (activeSelectedSquare && activeSelectedSquare !== sq) {
       if (legalTargets.has(sq)) {
@@ -304,7 +465,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       }
     }
 
-    if (canControlPiece(sq)) {
+    if (canSelectForNormalMove(sq)) {
       setSelectedSquare((prev) => (prev === sq ? null : sq));
     } else {
       setSelectedSquare(null);
@@ -337,7 +498,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     <div
       ref={boardRef}
       onContextMenu={(e) => {
-        if (enableRightClickArrows) e.preventDefault();
+        if (enableRightClickArrows || queuedPremove) e.preventDefault();
       }}
       onPointerDown={handleBoardPointerDown}
       onPointerMove={handleBoardPointerMove}
@@ -345,7 +506,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       onPointerCancel={() => setRightDrag(null)}
       className="relative select-none aspect-square w-full rounded-xl overflow-hidden shadow-2xl ring-1 ring-slate-700/80 bg-slate-900"
     >
-      {/* 8x8 Square Grid */}
       <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
         {displayRanks.map((rank, rowIdx) =>
           displayFiles.map((file, colIdx) => {
@@ -358,8 +518,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isSelected = activeSelectedSquare === sq;
             const isLastFrom = lastMove?.from === sq;
             const isLastTo = lastMove?.to === sq;
+            const isPremoveSq = queuedPremove?.from === sq || queuedPremove?.to === sq;
             const isKingInCheck = checkedKingSquare === sq;
             const targetMeta = legalTargets.get(sq);
+            const isPremoveTarget = premoveTargets.has(sq);
             const isDraggable = canControlPiece(sq);
             const userHighlight = userHighlights.find((h) => h.square === sq);
 
@@ -368,7 +530,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               bgColor = isLight ? palette.lastMoveLight : palette.lastMoveDark;
             }
             if (isSelected) {
-              bgColor = palette.selected;
+              bgColor = isPremoveModeActive ? '#fb7185' : palette.selected;
             }
 
             const badgeMeta =
@@ -378,9 +540,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               <div
                 key={sq}
                 data-square={sq}
+                data-premove={isPremoveSq ? 'true' : undefined}
                 onClick={() => handleSquareClick(sq)}
                 onDragOver={(e) => {
-                  if (dragFrom && legalTargets.has(sq)) {
+                  if (dragFrom && (legalTargets.has(sq) || premoveTargets.has(sq))) {
                     e.preventDefault();
                   }
                 }}
@@ -396,9 +559,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   boxShadow: isKingInCheck ? 'inset 0 0 22px 6px rgba(225, 29, 72, 0.85)' : undefined,
                 }}
                 className={`relative flex items-center justify-center chess-square-transition ${
-                  interactive ? 'cursor-pointer' : 'cursor-default'
+                  interactive || isPremoveModeActive ? 'cursor-pointer' : 'cursor-default'
                 }`}
               >
+                {/* Queued Premove Highlight (Chess.com rose-crimson style) */}
+                {isPremoveSq && (
+                  <div
+                    style={{ backgroundColor: 'rgba(244, 63, 94, 0.48)' }}
+                    className="absolute inset-0 pointer-events-none z-0"
+                  />
+                )}
+
                 {/* User right-click square highlight */}
                 {userHighlight && (
                   <div
@@ -407,7 +578,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   />
                 )}
 
-                {/* Rank coordinate on leftmost column */}
                 {colIdx === 0 && (
                   <span
                     style={{ color: isLight ? palette.lightCoord : palette.darkCoord }}
@@ -417,7 +587,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   </span>
                 )}
 
-                {/* File coordinate on bottom row */}
                 {rowIdx === 7 && (
                   <span
                     style={{ color: isLight ? palette.lightCoord : palette.darkCoord }}
@@ -435,7 +604,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   <div className="absolute inset-1 rounded-full border-[4px] sm:border-[5px] border-slate-900/30 pointer-events-none z-10" />
                 )}
 
-                {/* Piece */}
+                {/* Premove candidate target dot */}
+                {!interactive && isPremoveTarget && (
+                  <div className="w-[26%] h-[26%] rounded-full bg-rose-600/45 pointer-events-none z-10" />
+                )}
+
                 {piece && (
                   <div
                     draggable={isDraggable}
@@ -458,7 +631,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   </div>
                 )}
 
-                {/* Move classification badge */}
                 {badgeMeta && (
                   <div
                     title={badgeMeta.label}
@@ -473,7 +645,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         )}
       </div>
 
-      {/* SVG Arrows Overlay (Engine + Lesson + User Calculation Arrows) */}
+      {/* SVG Arrows Overlay */}
       {combinedArrows.length > 0 && (
         <svg
           viewBox="0 0 800 800"

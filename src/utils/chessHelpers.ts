@@ -253,7 +253,8 @@ export function computeAverageAccuracy(winLosses: number[]): number {
 }
 
 /**
- * Classify a move from win probability loss, centipawn loss, book status, and whether it matched engine's top move.
+ * Classify a move from win probability loss, centipawn loss, book status,
+ * true tactical sacrifice detection, and MultiPV gap against the 2nd-best option.
  */
 export function classifyMove(params: {
   playedUci: string;
@@ -262,9 +263,21 @@ export function classifyMove(params: {
   cpLoss: number;
   inBook: boolean;
   isSacrifice?: boolean;
+  evalBeforeSideCp?: number;
   evalAfterSideCp: number;
+  secondBestGapCp?: number;
 }): MoveClassification {
-  const { playedUci, bestMoveUci, winProbLoss, cpLoss, inBook, isSacrifice, evalAfterSideCp } = params;
+  const {
+    playedUci,
+    bestMoveUci,
+    winProbLoss,
+    cpLoss,
+    inBook,
+    isSacrifice,
+    evalBeforeSideCp = 0,
+    evalAfterSideCp,
+    secondBestGapCp = 0,
+  } = params;
 
   if (inBook && winProbLoss <= 4) {
     return 'book';
@@ -272,7 +285,17 @@ export function classifyMove(params: {
 
   const isExactBest = bestMoveUci !== null && playedUci === bestMoveUci;
 
-  if (isExactBest && isSacrifice && evalAfterSideCp >= -40) {
+  // Sharper Brilliant (!!) heuristic:
+  // Must be best (or virtually tied), involve a genuine non-trivial sacrifice,
+  // not already completely winning (+5.5 or higher before move), keep at least equality,
+  // and either stand clearly above the 2nd-best move or hold strong dynamic value.
+  if (
+    (isExactBest || winProbLoss <= 0.8) &&
+    isSacrifice &&
+    evalBeforeSideCp <= 550 &&
+    evalAfterSideCp >= -30 &&
+    (secondBestGapCp >= 90 || evalAfterSideCp >= 120)
+  ) {
     return 'brilliant';
   }
 
@@ -297,89 +320,4 @@ export function classifyMove(params: {
   }
 
   return 'blunder';
-}
-
-/**
- * Lightweight Web Audio synthesizer for crisp board move sounds without external mp3 assets.
- */
-let audioCtx: AudioContext | null = null;
-
-function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  if (!audioCtx) {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (Ctx) {
-      audioCtx = new Ctx();
-    }
-  }
-  return audioCtx;
-}
-
-export function playBoardSound(kind: 'move' | 'capture' | 'check' | 'castle' | 'error' | 'success'): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
-
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    if (kind === 'move') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(195, now);
-      osc.frequency.exponentialRampToValueAtTime(95, now + 0.06);
-      gain.gain.setValueAtTime(0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-      osc.start(now);
-      osc.stop(now + 0.075);
-    } else if (kind === 'capture') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(280, now);
-      osc.frequency.exponentialRampToValueAtTime(80, now + 0.09);
-      gain.gain.setValueAtTime(0.16, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-      osc.start(now);
-      osc.stop(now + 0.11);
-    } else if (kind === 'check') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(620, now);
-      osc.frequency.setValueAtTime(480, now + 0.08);
-      gain.gain.setValueAtTime(0.16, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.start(now);
-      osc.stop(now + 0.23);
-    } else if (kind === 'castle') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.setValueAtTime(290, now + 0.07);
-      gain.gain.setValueAtTime(0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      osc.start(now);
-      osc.stop(now + 0.17);
-    } else if (kind === 'error') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(170, now);
-      osc.frequency.linearRampToValueAtTime(125, now + 0.15);
-      gain.gain.setValueAtTime(0.11, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      osc.start(now);
-      osc.stop(now + 0.19);
-    } else if (kind === 'success') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.setValueAtTime(659.25, now + 0.09);
-      osc.frequency.setValueAtTime(783.99, now + 0.18);
-      gain.gain.setValueAtTime(0.13, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-      osc.start(now);
-      osc.stop(now + 0.35);
-    }
-  } catch {
-    // Ignore audio context blocks
-  }
 }

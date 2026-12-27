@@ -128,7 +128,12 @@ export type CoachMode = 'realtime' | 'exam';
 
 export type GeminiModelId = 'gemini-helium' | 'gemini-3.5-flash-lite' | 'gemini-4-neon';
 
-export type EngineVariant = 'sf19-nnue' | 'sf10-fast';
+export type EngineVariant = 'sf19-full' | 'sf19-nnue' | 'sf10-fast';
+
+export interface PremoveAction {
+  from: string;
+  to: string;
+}
 
 export interface TokenUsageDelta {
   inputTokens: number;
@@ -165,8 +170,6 @@ export interface AppSettings {
   coachMode: CoachMode;
   showEvalBar: boolean;
   showBestMoveArrow: boolean;
-  soundEnabled: boolean;
-  coachVoiceEnabled: boolean;
   boardTheme: 'emerald' | 'walnut' | 'slate';
   engineVariant: EngineVariant;
 }

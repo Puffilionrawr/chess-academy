@@ -7,24 +7,20 @@ import {
   EyeOff,
   Key,
   Loader2,
-  Mic,
-  MicOff,
   RotateCcw,
   ShieldAlert,
   Sparkles,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import type { AppSettings, EngineVariant, GeminiModelId, GeminiUsageStats } from '../types/chess';
 import { testGeminiConnection } from '../services/geminiCoach';
-import { isCoachSpeechSupported, speakCoachText } from '../utils/coachSpeech';
 import { USAGE_UPDATED_EVENT, loadGeminiUsage, resetGeminiUsage } from '../utils/storage';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
   activeEngineName: string;
+  engineFallbackNotice?: string | null;
   onUpdate: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -49,16 +45,22 @@ const MODEL_OPTIONS: { id: GeminiModelId; label: string; note: string }[] = [
 
 const ENGINE_OPTIONS: { id: EngineVariant; label: string; sizeLabel: string; note: string }[] = [
   {
+    id: 'sf19-full',
+    label: 'Stockfish 19 Full NNUE (Terkuat ~3600+ Elo)',
+    sizeLabel: '99 MB CDN',
+    note: 'Jaringan saraf NNUE penuh paling kuat yang tersedia di WebAssembly. Diunduh sekali via unpkg CDN lalu di-cache browser (otomatis turun ke Lite bila offline).',
+  },
+  {
     id: 'sf19-nnue',
-    label: 'Stockfish 19 Lite NNUE (Rekomendasi)',
-    sizeLabel: '1,87 MB',
-    note: 'Evaluasi jaringan saraf NNUE modern (~3500 Elo), jauh lebih akurat di strategi middlegame dan endgame.',
+    label: 'Stockfish 19 Lite NNUE (Rekomendasi Harian)',
+    sizeLabel: '1,87 MB Lokal',
+    note: 'Evaluasi jaringan saraf NNUE modern (~3500 Elo), dimuat instan dan 100% offline.',
   },
   {
     id: 'sf10-fast',
     label: 'Stockfish 10 Cepat (Klasik)',
-    sizeLabel: '558 KB',
-    note: 'Paling ringan dan cepat dimuat untuk perangkat lama atau koneksi sangat lambat (~3100+ Elo).',
+    sizeLabel: '558 KB Lokal',
+    note: 'Paling ringan untuk perangkat lama atau RAM sangat terbatas (~3100+ Elo).',
   },
 ];
 
@@ -66,6 +68,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
   activeEngineName,
+  engineFallbackNotice,
   onUpdate,
   onClose,
 }) => {
@@ -97,12 +100,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTesting(false);
   };
 
-  const handleResetUsage = () => {
-    setUsage(resetGeminiUsage());
-  };
-
-  const speechAvailable = isCoachSpeechSupported();
-
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="ui-surface-solid border rounded-2xl shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto">
@@ -128,9 +125,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <h3 className="text-sm font-bold text-white">Integrasi Hybrid AI Coach (Gemini API)</h3>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Stockfish WebAssembly menghitung evaluasi dan taktik 100% lokal di browser. Jika kamu mengisi API Key
-              Gemini, hasil analisis Stockfish akan diterjemahkan menjadi penjelasan bahasa Indonesia yang natural
-              sekaligus membuka fitur tanya-jawab posisi.
+              Stockfish WebAssembly menghitung evaluasi dan taktik lokal di browser. Jika kamu mengisi API Key Gemini,
+              hasil analisis Stockfish diterjemahkan menjadi penjelasan bahasa Indonesia yang natural sekaligus membuka
+              fitur tanya-jawab posisi.
             </p>
 
             <div>
@@ -233,7 +230,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
-            {/* Local Gemini Token Usage Tracker (#11) */}
+            {/* Local Gemini Token Usage Tracker */}
             <div className="rounded-xl ui-surface-deep border border-slate-800 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
@@ -242,7 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={handleResetUsage}
+                  onClick={() => setUsage(resetGeminiUsage())}
                   className="text-[11px] font-semibold text-slate-400 hover:text-rose-300 inline-flex items-center gap-1 transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -285,7 +282,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
-              {/* Per-model breakdown */}
               <div className="space-y-1 pt-1 border-t border-slate-800/80">
                 {MODEL_OPTIONS.map((m) => {
                   const b = usage.byModel[m.id];
@@ -320,7 +316,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Stockfish Engine Selector (#4) */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-accent" />
                 <h3 className="text-sm font-bold text-white">Versi Engine Stockfish WebAssembly</h3>
@@ -329,6 +325,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Aktif: {activeEngineName}
               </span>
             </div>
+
+            {engineFallbackNotice && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3 py-2 text-xs text-amber-200">
+                {engineFallbackNotice}
+              </div>
+            )}
+
             <div className="space-y-2">
               {ENGINE_OPTIONS.map((eng) => (
                 <label
@@ -349,7 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white">{eng.label}</span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700">
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 shrink-0">
                         {eng.sizeLabel}
                       </span>
                     </div>
@@ -362,9 +365,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <hr className="border-slate-800" />
 
-          {/* Dynamic Theme & Audio/Voice Preferences (#7 & #9) */}
+          {/* Dynamic Theme & Visual Preferences (no sound controls) */}
           <div className="space-y-3">
-            <h3 className="text-sm font-bold text-white">Tema Papan + UI & Audio</h3>
+            <h3 className="text-sm font-bold text-white">Tema Papan & Tampilan</h3>
 
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
@@ -399,80 +402,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onUpdate({ ...settings, soundEnabled: !settings.soundEnabled })}
-                className="flex items-center justify-between p-3 rounded-xl ui-surface-deep border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200"
-              >
-                <span className="inline-flex items-center gap-2">
-                  {settings.soundEnabled ? (
-                    <Volume2 className="w-4 h-4 text-accent" />
-                  ) : (
-                    <VolumeX className="w-4 h-4 text-slate-500" />
-                  )}
-                  Suara Bidak
-                </span>
-                <span className={settings.soundEnabled ? 'text-accent' : 'text-slate-500'}>
-                  {settings.soundEnabled ? 'Aktif' : 'Mati'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onUpdate({ ...settings, showBestMoveArrow: !settings.showBestMoveArrow })}
-                className="flex items-center justify-between p-3 rounded-xl ui-surface-deep border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200"
-              >
-                <span>Panah Langkah Terbaik</span>
-                <span className={settings.showBestMoveArrow ? 'text-accent' : 'text-slate-500'}>
-                  {settings.showBestMoveArrow ? 'Aktif' : 'Mati'}
-                </span>
-              </button>
-            </div>
-
-            {/* Coach Voice TTS (#9) */}
-            <div className="p-3 rounded-xl ui-surface-deep border border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5">
-                  {settings.coachVoiceEnabled ? (
-                    <Mic className="w-4 h-4 text-accent" />
-                  ) : (
-                    <MicOff className="w-4 h-4 text-slate-500" />
-                  )}
-                  Suara Pelatih Otomatis (Web Speech API)
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  {speechAvailable
-                    ? 'Membacakan analisis pelatih dalam bahasa Indonesia (gratis, offline, otomatis menerjemahkan notasi seperti Nf3 -> Kuda ke f3).'
-                    : 'Browser ini tidak mendukung Web Speech API.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {speechAvailable && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      speakCoachText('Langkah terbaik Nf3! Mengontrol pusat d4 dan e5 dengan evaluasi plus 0.4.')
-                    }
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold"
-                  >
-                    Uji Suara
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={!speechAvailable}
-                  onClick={() => onUpdate({ ...settings, coachVoiceEnabled: !settings.coachVoiceEnabled })}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-40 ${
-                    settings.coachVoiceEnabled
-                      ? 'btn-accent border-transparent'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  {settings.coachVoiceEnabled ? 'Aktif' : 'Mati'}
-                </button>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => onUpdate({ ...settings, showBestMoveArrow: !settings.showBestMoveArrow })}
+              className="w-full flex items-center justify-between p-3 rounded-xl ui-surface-deep border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200"
+            >
+              <span>Tampilkan Panah Langkah Terbaik Engine</span>
+              <span className={settings.showBestMoveArrow ? 'text-accent' : 'text-slate-500'}>
+                {settings.showBestMoveArrow ? 'Aktif' : 'Mati'}
+              </span>
+            </button>
           </div>
         </div>
 

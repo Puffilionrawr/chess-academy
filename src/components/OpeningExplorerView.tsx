@@ -1,18 +1,25 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   AlertCircle,
   BookMarked,
+  BookOpen,
+  ChevronFirst,
+  ChevronLast,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Cpu,
   Globe2,
   Loader2,
   Play,
   RotateCcw,
+  Scale,
   Undo2,
+  Upload,
   Users,
 } from 'lucide-react';
-import { detectOpening } from '../data/openings';
+import { detectOpening, isMoveInOpeningBook } from '../data/openings';
 import {
   type ExplorerDatabase,
   type ExplorerMoveStat,
@@ -20,26 +27,39 @@ import {
   fetchOpeningExplorer,
 } from '../services/lichessExplorer';
 import { stockfishService } from '../services/stockfishEngine';
-import type { BoardArrow, EngineAnalysis, PieceColor, PieceType } from '../types/chess';
-import { formatEngineScore, playBoardSound } from '../utils/chessHelpers';
+import {
+  buildDeterministicCoachText,
+  extractTacticalFacts,
+} from '../services/tacticalAnalyzer';
+import type {
+  BoardArrow,
+  EngineAnalysis,
+  EngineScore,
+  MoveClassification,
+  MoveRecord,
+  PieceColor,
+  PieceType,
+} from '../types/chess';
+import {
+  CLASSIFICATION_META,
+  classifyMove,
+  computeAverageAccuracy,
+  formatEngineScore,
+  scoreToSideCp,
+  scoreToSideWinPct,
+} from '../utils/chessHelpers';
+import { evaluateFideStatus } from '../utils/fideRules';
+import { AdvantageChart } from './AdvantageChart';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
-
-interface ExplorerStep {
-  san: string;
-  uci: string;
-  from: string;
-  to: string;
-  fenAfter: string;
-}
+import { EvalBar } from './EvalBar';
 
 interface OpeningExplorerViewProps {
   boardTheme: BoardTheme;
-  soundEnabled: boolean;
   engineReady: boolean;
   onPracticePosition: (fen: string, sanMoves: string[], orientation: PieceColor) => void;
 }
 
-const START_FEN = new Chess().fen();
+const DEFAULT_START_FEN = new Chess().fen();
 
 const POPULAR_STARTERS: { label: string; moves: string[] }[] = [
   { label: 'Pembukaan Italia', moves: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'] },
@@ -52,66 +72,368 @@ const POPULAR_STARTERS: { label: string; moves: string[] }[] = [
   { label: 'India Raja (KID)', moves: ['d4', 'Nf6', 'c4', 'g6', 'Nc3', 'Bg7', 'e4', 'd6'] },
 ];
 
+function emptyCounts(): Record<MoveClassification, number> {
+  return {
+    book: 0,
+    brilliant: 0,
+    best: 0,
+    excellent: 0,
+    good: 0,
+    inaccuracy: 0,
+    mistake: 0,
+    blunder: 0,
+  };
+}
+
 export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   boardTheme,
-  soundEnabled,
   engineReady,
   onPracticePosition,
 }) => {
-  const [steps, setSteps] = useState<ExplorerStep[]>([]);
+  const [rootFen, setRootFen] = useState<string>(DEFAULT_START_FEN);
+  const [moves, setMoves] = useState<MoveRecord[]>([]);
+  const [viewPly, setViewPly] = useState<number>(0);
   const [orientation, setOrientation] = useState<PieceColor>('w');
+  const [autoAnalyze, setAutoAnalyze] = useState<boolean>(true);
+  const [showBestArrow, setShowBestArrow] = useState<boolean>(true);
+
+  // Custom FEN loader
+  const [fenInputOpen, setFenInputOpen] = useState(false);
+  const [fenDraft, setFenDraft] = useState('');
+  const [fenError, setFenError] = useState<string | null>(null);
+
+  // Explorer API state
   const [database, setDatabase] = useState<ExplorerDatabase>('masters');
-  const [loading, setLoading] = useState(false);
+  const [explorerLoading, setExplorerLoading] = useState(false);
   const [explorerData, setExplorerData] = useState<ExplorerResponse | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [hoveredMove, setHoveredMove] = useState<ExplorerMoveStat | null>(null);
 
-  // Optional Stockfish analysis for current explored line
+  // Live Stockfish MultiPV analysis for the viewed position
   const [engineEval, setEngineEval] = useState<EngineAnalysis | null>(null);
   const [evalLoading, setEvalLoading] = useState(false);
 
-  const currentFen = steps.length > 0 ? steps[steps.length - 1].fenAfter : START_FEN;
-  const sanHistory = useMemo(() => steps.map((s) => s.san), [steps]);
-  const lastMove = steps.length > 0 ? { from: steps[steps.length - 1].from, to: steps[steps.length - 1].to } : null;
-  const localOpening = useMemo(() => detectOpening(sanHistory), [sanHistory]);
+  const sessionNonceRef = useRef<number>(1);
+  const evalCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
+  const movesRef = useRef<MoveRecord[]>([]);
 
-  // Fetch Explorer moves whenever position or database changes
+  useEffect(() => {
+    movesRef.current = moves;
+  }, [moves]);
+
+  const currentFen = viewPly === 0 ? rootFen : moves[viewPly - 1]?.fenAfter ?? rootFen;
+  const sanHistoryToView = useMemo(() => moves.slice(0, viewPly).map((m) => m.san), [moves, viewPly]);
+  const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
+  const localOpening = useMemo(
+    () => (rootFen === DEFAULT_START_FEN ? detectOpening(sanHistoryToView) : null),
+    [rootFen, sanHistoryToView]
+  );
+
+  // Full FIDE status for self-play board
+  const fideStatus = useMemo(() => {
+    const fens = [rootFen, ...moves.slice(0, viewPly).map((m) => m.fenAfter)];
+    return evaluateFideStatus(fens);
+  }, [rootFen, moves, viewPly]);
+
+  // Accuracy & counts for BOTH White and Black!
+  const dualStats = useMemo(() => {
+    const whiteCounts = emptyCounts();
+    const blackCounts = emptyCounts();
+    const whiteLosses: number[] = [];
+    const blackLosses: number[] = [];
+
+    for (const m of moves) {
+      if (m.color === 'w') {
+        whiteCounts[m.classification] = (whiteCounts[m.classification] ?? 0) + 1;
+        whiteLosses.push(m.winProbLoss);
+      } else {
+        blackCounts[m.classification] = (blackCounts[m.classification] ?? 0) + 1;
+        blackLosses.push(m.winProbLoss);
+      }
+    }
+
+    return {
+      whiteAccuracy: computeAverageAccuracy(whiteLosses),
+      blackAccuracy: computeAverageAccuracy(blackLosses),
+      whiteMoveCount: whiteLosses.length,
+      blackMoveCount: blackLosses.length,
+      whiteCounts,
+      blackCounts,
+    };
+  }, [moves]);
+
+  const analyzeFen = useCallback(
+    async (fen: string, nonce: number) => {
+      if (!engineReady) return null;
+      const cached = evalCacheRef.current.get(fen);
+      if (cached) {
+        setEngineEval(cached);
+        return cached;
+      }
+      setEvalLoading(true);
+      try {
+        const res = await stockfishService.analyzePosition(fen, {
+          depth: 12,
+          multiPv: 3,
+          moveTimeMs: 600,
+        });
+        if (sessionNonceRef.current !== nonce) return null;
+        evalCacheRef.current.set(fen, res);
+        setEngineEval(res);
+        return res;
+      } catch {
+        return null;
+      } finally {
+        if (sessionNonceRef.current === nonce) {
+          setEvalLoading(false);
+        }
+      }
+    },
+    [engineReady]
+  );
+
+  // Auto-evaluate current position when engine becomes ready or root changes
+  useEffect(() => {
+    if (!engineReady || !autoAnalyze) return;
+    const cached = evalCacheRef.current.get(currentFen);
+    if (cached) {
+      setEngineEval(cached);
+      return;
+    }
+    void analyzeFen(currentFen, sessionNonceRef.current);
+  }, [engineReady, autoAnalyze, currentFen, analyzeFen]);
+
+  // Fetch Lichess Opening Explorer data for viewed FEN
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    setExplorerLoading(true);
     setWarning(null);
     setHoveredMove(null);
-    setEngineEval(null);
 
-    fetchOpeningExplorer(currentFen, sanHistory, database).then(({ data, warning: warn }) => {
+    fetchOpeningExplorer(currentFen, sanHistoryToView, database).then(({ data, warning: warn }) => {
       if (!active) return;
       setExplorerData(data);
       setWarning(warn ?? null);
-      setLoading(false);
+      setExplorerLoading(false);
     });
 
     return () => {
       active = false;
     };
-  }, [currentFen, sanHistory, database]);
+  }, [currentFen, sanHistoryToView, database]);
 
-  const playMoveFromBoard = (from: string, to: string, promotion?: PieceType): boolean => {
-    const chess = new Chess(currentFen);
-    const res = chess.move({ from, to, promotion });
-    if (!res) return false;
-    if (soundEnabled) playBoardSound(res.captured ? 'capture' : 'move');
-    setSteps((prev) => [
-      ...prev,
-      {
+  // Play a move for either White or Black (branches cleanly if user was inspecting an earlier ply)
+  const playMoveFromBoard = useCallback(
+    (from: string, to: string, promotion?: PieceType): boolean => {
+      const baseMoves = movesRef.current.slice(0, viewPly);
+      const fenBefore = viewPly === 0 ? rootFen : baseMoves[baseMoves.length - 1]?.fenAfter ?? rootFen;
+
+      const chess = new Chess(fenBefore);
+      const res = chess.move({ from, to, promotion });
+      if (!res) return false;
+
+      const fenAfter = chess.fen();
+      const movingColor = res.color as PieceColor;
+      const ply = baseMoves.length + 1;
+      const moveNumber = Math.ceil(ply / 2);
+      const uci = `${res.from}${res.to}${res.promotion ?? ''}`;
+      const sanHistory = [...baseMoves.map((m) => m.san), res.san];
+      const nonce = sessionNonceRef.current;
+
+      const cachedBefore = evalCacheRef.current.get(fenBefore) ?? null;
+      const provisionalEvalBefore: EngineScore =
+        cachedBefore?.score ??
+        (baseMoves.length > 0 ? baseMoves[baseMoves.length - 1].evalAfter : { cp: 20, mate: null });
+
+      const inBook = rootFen === DEFAULT_START_FEN && isMoveInOpeningBook(sanHistory);
+
+      const provisionalFacts = extractTacticalFacts({
+        fenBefore,
+        fenAfter,
+        moveSan: res.san,
+        moveUci: uci,
+        movingColor,
+        ply,
+        sanHistoryIncludingCurrent: sanHistory,
+        previousPieceMovesInOpening: [],
+        evalBefore: provisionalEvalBefore,
+        evalAfter: provisionalEvalBefore,
+        bestMoveSan: cachedBefore?.bestMoveSan ?? null,
+      });
+
+      const provisionalRecord: MoveRecord = {
+        ply,
+        moveNumber,
+        color: movingColor,
         san: res.san,
-        uci: `${res.from}${res.to}${res.promotion ?? ''}`,
+        uci,
         from: res.from,
         to: res.to,
-        fenAfter: chess.fen(),
-      },
-    ]);
-    return true;
-  };
+        fenBefore,
+        fenAfter,
+        isPlayerMove: true,
+        evalBefore: provisionalEvalBefore,
+        evalAfter: provisionalEvalBefore,
+        bestMoveUci: cachedBefore?.bestMoveUci ?? null,
+        bestMoveSan: cachedBefore?.bestMoveSan ?? null,
+        bestLineSan: cachedBefore?.lines[0]?.pvSan ?? [],
+        continuationSan: [],
+        winProbLoss: 0,
+        cpLoss: 0,
+        classification: inBook ? 'book' : 'good',
+        facts: provisionalFacts,
+        deterministicCoach: engineReady
+          ? 'Stockfish sedang menghitung akurasi langkah ini...'
+          : 'Engine sedang dimuat...',
+      };
+
+      const nextList = [...baseMoves, provisionalRecord];
+      setMoves(nextList);
+      setViewPly(ply);
+
+      // Evaluate move accurately with Stockfish for White OR Black
+      if (engineReady && autoAnalyze) {
+        (async () => {
+          setEvalLoading(true);
+          try {
+            let beforeAnalysis = cachedBefore;
+            if (!beforeAnalysis) {
+              beforeAnalysis = await stockfishService.analyzePosition(fenBefore, {
+                depth: 12,
+                multiPv: 3,
+                moveTimeMs: 550,
+              });
+              if (sessionNonceRef.current !== nonce) return;
+              evalCacheRef.current.set(fenBefore, beforeAnalysis);
+            }
+
+            let afterAnalysis: EngineAnalysis;
+            if (chess.isCheckmate()) {
+              afterAnalysis = {
+                fen: fenAfter,
+                depth: 0,
+                bestMoveUci: null,
+                bestMoveSan: null,
+                score: { cp: null, mate: movingColor === 'w' ? 1 : -1 },
+                lines: [],
+              };
+            } else if (chess.isGameOver()) {
+              afterAnalysis = {
+                fen: fenAfter,
+                depth: 0,
+                bestMoveUci: null,
+                bestMoveSan: null,
+                score: { cp: 0, mate: null },
+                lines: [],
+              };
+            } else {
+              afterAnalysis = await stockfishService.analyzePosition(fenAfter, {
+                depth: 12,
+                multiPv: 3,
+                moveTimeMs: 600,
+              });
+            }
+            if (sessionNonceRef.current !== nonce) return;
+            evalCacheRef.current.set(fenAfter, afterAnalysis);
+            setEngineEval(afterAnalysis);
+
+            const evalBefore = beforeAnalysis.score;
+            const evalAfter = afterAnalysis.score;
+
+            const winBefore = scoreToSideWinPct(evalBefore, movingColor);
+            const winAfter = chess.isCheckmate() ? 100 : scoreToSideWinPct(evalAfter, movingColor);
+            const winProbLoss = Math.max(0, winBefore - winAfter);
+
+            const cpBefore = scoreToSideCp(evalBefore, movingColor);
+            const cpAfter = chess.isCheckmate() ? 10000 : scoreToSideCp(evalAfter, movingColor);
+            const cpLoss = Math.max(0, cpBefore - cpAfter);
+
+            const secondBestGapCp =
+              beforeAnalysis.lines.length >= 2
+                ? Math.max(
+                    0,
+                    scoreToSideCp(beforeAnalysis.lines[0].score, movingColor) -
+                      scoreToSideCp(beforeAnalysis.lines[1].score, movingColor)
+                  )
+                : 0;
+
+            const facts = extractTacticalFacts({
+              fenBefore,
+              fenAfter,
+              moveSan: res.san,
+              moveUci: uci,
+              movingColor,
+              ply,
+              sanHistoryIncludingCurrent: sanHistory,
+              previousPieceMovesInOpening: [],
+              evalBefore,
+              evalAfter,
+              bestMoveSan: beforeAnalysis.bestMoveSan,
+            });
+
+            const isSimpleRecapture = res.captured !== undefined && !facts.playerHangingPiecesAfter.some((h) => h.square === res.to);
+            const isSacrifice =
+              !isSimpleRecapture &&
+              facts.playerHangingPiecesAfter.some((h) => h.square === res.to && h.value >= 3);
+
+            const classification = chess.isCheckmate()
+              ? 'best'
+              : classifyMove({
+                  playedUci: uci,
+                  bestMoveUci: beforeAnalysis.bestMoveUci,
+                  winProbLoss,
+                  cpLoss,
+                  inBook,
+                  isSacrifice,
+                  evalBeforeSideCp: cpBefore,
+                  evalAfterSideCp: cpAfter,
+                  secondBestGapCp,
+                });
+
+            const bestLineSan =
+              beforeAnalysis.lines[0]?.pvSan ?? (beforeAnalysis.bestMoveSan ? [beforeAnalysis.bestMoveSan] : []);
+            const continuationSan = afterAnalysis.lines[0]?.pvSan ?? [];
+
+            const deterministicCoach = buildDeterministicCoachText({
+              san: res.san,
+              classification,
+              evalBefore,
+              evalAfter,
+              bestMoveSan: beforeAnalysis.bestMoveSan,
+              bestLineSan,
+              continuationSan,
+              facts,
+              cpLoss,
+            });
+
+            const finalized: MoveRecord = {
+              ...provisionalRecord,
+              evalBefore,
+              evalAfter,
+              bestMoveUci: beforeAnalysis.bestMoveUci,
+              bestMoveSan: beforeAnalysis.bestMoveSan,
+              bestLineSan,
+              continuationSan,
+              winProbLoss,
+              cpLoss,
+              classification,
+              facts,
+              deterministicCoach,
+            };
+
+            setMoves((prev) => prev.map((m) => (m.ply === ply ? finalized : m)));
+          } finally {
+            if (sessionNonceRef.current === nonce) {
+              setEvalLoading(false);
+            }
+          }
+        })();
+      }
+
+      return true;
+    },
+    [viewPly, rootFen, engineReady, autoAnalyze]
+  );
 
   const playExplorerMove = (move: ExplorerMoveStat) => {
     const from = move.uci.slice(0, 2);
@@ -121,37 +443,92 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   };
 
   const loadStarterLine = (sanList: string[]) => {
+    sessionNonceRef.current += 1;
     const chess = new Chess();
-    const next: ExplorerStep[] = [];
-    for (const san of sanList) {
-      const m = chess.move(san);
+    const seeded: MoveRecord[] = [];
+    const runningSan: string[] = [];
+
+    for (let i = 0; i < sanList.length; i++) {
+      const fenBefore = chess.fen();
+      const m = chess.move(sanList[i]);
       if (!m) break;
-      next.push({
+      const fenAfter = chess.fen();
+      runningSan.push(m.san);
+      const ply = i + 1;
+      const uci = `${m.from}${m.to}${m.promotion ?? ''}`;
+      const facts = extractTacticalFacts({
+        fenBefore,
+        fenAfter,
+        moveSan: m.san,
+        moveUci: uci,
+        movingColor: m.color as PieceColor,
+        ply,
+        sanHistoryIncludingCurrent: [...runningSan],
+        previousPieceMovesInOpening: [],
+        evalBefore: { cp: 20, mate: null },
+        evalAfter: { cp: 20, mate: null },
+        bestMoveSan: m.san,
+      });
+
+      seeded.push({
+        ply,
+        moveNumber: Math.ceil(ply / 2),
+        color: m.color as PieceColor,
         san: m.san,
-        uci: `${m.from}${m.to}${m.promotion ?? ''}`,
+        uci,
         from: m.from,
         to: m.to,
-        fenAfter: chess.fen(),
+        fenBefore,
+        fenAfter,
+        isPlayerMove: true,
+        evalBefore: { cp: 20, mate: null },
+        evalAfter: { cp: 20, mate: null },
+        bestMoveUci: uci,
+        bestMoveSan: m.san,
+        bestLineSan: [m.san],
+        continuationSan: [],
+        winProbLoss: 0,
+        cpLoss: 0,
+        classification: 'book',
+        facts,
+        deterministicCoach: `Langkah pembukaan teori (${m.san}).`,
       });
     }
-    setSteps(next);
-    if (soundEnabled) playBoardSound('move');
+
+    setRootFen(DEFAULT_START_FEN);
+    setMoves(seeded);
+    setViewPly(seeded.length);
   };
 
-  const runStockfishEval = async () => {
-    if (!engineReady || evalLoading) return;
-    setEvalLoading(true);
+  const handleLoadCustomFen = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = fenDraft.trim();
     try {
-      const analysis = await stockfishService.analyzePosition(currentFen, {
-        depth: 13,
-        multiPv: 3,
-        moveTimeMs: 750,
-      });
-      setEngineEval(analysis);
-    } finally {
-      setEvalLoading(false);
+      const validated = new Chess(trimmed);
+      sessionNonceRef.current += 1;
+      setRootFen(validated.fen());
+      setMoves([]);
+      setViewPly(0);
+      setFenError(null);
+      setFenInputOpen(false);
+    } catch {
+      setFenError('Format FEN tidak valid. Periksa ulang string FEN yang ditempel.');
     }
   };
+
+  const handleResetBoard = () => {
+    sessionNonceRef.current += 1;
+    setRootFen(DEFAULT_START_FEN);
+    setMoves([]);
+    setViewPly(0);
+    setFenError(null);
+  };
+
+  const evalBarScore: EngineScore = useMemo(() => {
+    if (engineEval && engineEval.fen === currentFen) return engineEval.score;
+    if (viewedMove) return viewedMove.evalAfter;
+    return { cp: 20, mate: null };
+  }, [engineEval, currentFen, viewedMove]);
 
   const previewArrows: BoardArrow[] = useMemo(() => {
     const arrows: BoardArrow[] = [];
@@ -162,25 +539,52 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         color: 'blue',
         opacity: 0.88,
       });
-    } else if (engineEval?.bestMoveUci) {
-      arrows.push({
-        from: engineEval.bestMoveUci.slice(0, 2),
-        to: engineEval.bestMoveUci.slice(2, 4),
-        color: 'green',
-        opacity: 0.82,
-      });
+      return arrows;
+    }
+
+    if (showBestArrow) {
+      // Show best move recommendation on the board
+      if (engineEval && engineEval.fen === currentFen && engineEval.bestMoveUci) {
+        arrows.push({
+          from: engineEval.bestMoveUci.slice(0, 2),
+          to: engineEval.bestMoveUci.slice(2, 4),
+          color: 'green',
+          opacity: 0.78,
+        });
+      }
     }
     return arrows;
-  }, [hoveredMove, engineEval]);
+  }, [hoveredMove, showBestArrow, engineEval, currentFen]);
 
-  const openingTitle =
-    localOpening
-      ? `${localOpening.entry.indonesianName} (${localOpening.entry.eco})`
-      : explorerData?.opening
-      ? `${explorerData.opening.name} (${explorerData.opening.eco})`
-      : steps.length === 0
-      ? 'Posisi Awal (Jelajahi Pembukaan Apa Saja)'
-      : 'Variasi Pembukaan Bebas';
+  const boardMoveBadge = useMemo(() => {
+    if (!viewedMove) return null;
+    return {
+      square: viewedMove.to,
+      classification: viewedMove.classification,
+    };
+  }, [viewedMove]);
+
+  const moveRows = useMemo(() => {
+    const rows: { moveNumber: number; white?: MoveRecord; black?: MoveRecord }[] = [];
+    for (let i = 0; i < moves.length; i += 2) {
+      rows.push({
+        moveNumber: Math.floor(i / 2) + 1,
+        white: moves[i],
+        black: moves[i + 1],
+      });
+    }
+    return rows;
+  }, [moves]);
+
+  const openingTitle = localOpening
+    ? `${localOpening.entry.indonesianName} (${localOpening.entry.eco})`
+    : explorerData?.opening
+    ? `${explorerData.opening.name} (${explorerData.opening.eco})`
+    : rootFen !== DEFAULT_START_FEN
+    ? 'Posisi Kustom (FEN)'
+    : moves.length === 0
+    ? 'Posisi Awal (Main Sendiri atau Jelajahi Pembukaan)'
+    : 'Variasi Analisis Bebas';
 
   const totalPosGames = (explorerData?.white ?? 0) + (explorerData?.draws ?? 0) + (explorerData?.black ?? 0);
 
@@ -191,41 +595,64 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         <div className="max-w-2xl">
           <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent">
             <Compass className="w-4 h-4" />
-            Opening Explorer Dinamis
+            Papan Analisis Mandiri & Opening Explorer
           </div>
           <h2 className="text-xl sm:text-2xl font-bold text-white mt-1">
-            Jelajahi Semua Pembukaan & Variasi Dunia
+            Mainkan Kedua Pihak, Pantau Eval Bar & Akurasi Putih vs Hitam
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 mt-1 leading-relaxed">
-            Gerakkan bidak langsung di papan atau klik variasi dari database partai Master Lichess untuk melihat
-            statistik menang/remis/kalah setiap jalur, bandingkan dengan Stockfish, lalu latih posisinya langsung.
+            Gerakkan bidak Putih maupun Hitam sendiri di papan, atau pilih jalur dari database Master Lichess. Stockfish
+            menilai setiap langkah secara otomatis beserta skor akurasi untuk kedua pihak.
           </p>
         </div>
 
-        {/* Database Toggle */}
-        <div className="inline-flex p-1 rounded-xl ui-surface-deep border border-slate-800 self-start lg:self-center">
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
           <button
             type="button"
-            onClick={() => setDatabase('masters')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all ${
-              database === 'masters' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-200'
+            onClick={() => setAutoAnalyze((v) => !v)}
+            className={`px-3 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors ${
+              autoAnalyze ? 'btn-accent border-transparent' : 'ui-surface-deep border-slate-700 text-slate-300'
             }`}
           >
-            <Globe2 className="w-3.5 h-3.5" />
-            Database Master
+            <Cpu className="w-3.5 h-3.5" />
+            Auto-Eval: {autoAnalyze ? 'Aktif' : 'Mati'}
           </button>
+
           <button
             type="button"
-            onClick={() => setDatabase('lichess')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all ${
-              database === 'lichess' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-200'
-            }`}
+            onClick={() => setFenInputOpen((o) => !o)}
+            className="px-3 py-2 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
           >
-            <Users className="w-3.5 h-3.5" />
-            Klub (1600–2500)
+            <Upload className="w-3.5 h-3.5" />
+            Muat FEN
           </button>
         </div>
       </div>
+
+      {/* Optional FEN Import Form */}
+      {fenInputOpen && (
+        <form onSubmit={handleLoadCustomFen} className="ui-surface border rounded-2xl p-4 space-y-2">
+          <label className="block text-xs font-semibold text-slate-300">
+            Tempel FEN posisi yang ingin dianalisis:
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={fenDraft}
+              onChange={(e) => {
+                setFenDraft(e.target.value);
+                setFenError(null);
+              }}
+              placeholder="Contoh: r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6"
+              className="flex-1 min-w-[260px] rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none px-3 py-2 text-xs font-mono text-slate-100"
+            />
+            <button type="submit" className="px-4 py-2 rounded-xl btn-accent text-xs font-semibold">
+              Terapkan FEN
+            </button>
+          </div>
+          {fenError && <p className="text-xs text-rose-400">{fenError}</p>}
+        </form>
+      )}
 
       {/* Quick Starter Chips */}
       <div className="flex flex-wrap items-center gap-2">
@@ -242,36 +669,109 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         ))}
       </div>
 
-      {/* Main 2-Column Explorer Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Interactive Board */}
-        <div className="lg:col-span-6 xl:col-span-5 space-y-3">
-          <ChessBoard
-            fen={currentFen}
-            orientation={orientation}
-            interactive={true}
-            allowedMoveColor="both"
-            lastMove={lastMove}
-            arrows={previewArrows}
-            theme={boardTheme}
-            onMove={playMoveFromBoard}
-          />
+      {/* Dual-Side Accuracy Summary Strip (#5) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="ui-surface border rounded-2xl p-3.5 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              Akurasi Putih ({dualStats.whiteMoveCount} langkah)
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 mt-1">
+              <span className="text-cyan-300">!! {dualStats.whiteCounts.brilliant}</span>
+              <span className="text-emerald-300">★ {dualStats.whiteCounts.best}</span>
+              <span className="text-yellow-300">?! {dualStats.whiteCounts.inaccuracy}</span>
+              <span className="text-orange-300">? {dualStats.whiteCounts.mistake}</span>
+              <span className="text-rose-400">?? {dualStats.whiteCounts.blunder}</span>
+            </div>
+          </div>
+          <div className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-950 font-mono text-lg font-extrabold">
+            {dualStats.whiteMoveCount > 0 ? `${dualStats.whiteAccuracy}%` : '-'}
+          </div>
+        </div>
 
+        <div className="ui-surface border rounded-2xl p-3.5 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              Akurasi Hitam ({dualStats.blackMoveCount} langkah)
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 mt-1">
+              <span className="text-cyan-300">!! {dualStats.blackCounts.brilliant}</span>
+              <span className="text-emerald-300">★ {dualStats.blackCounts.best}</span>
+              <span className="text-yellow-300">?! {dualStats.blackCounts.inaccuracy}</span>
+              <span className="text-orange-300">? {dualStats.blackCounts.mistake}</span>
+              <span className="text-rose-400">?? {dualStats.blackCounts.blunder}</span>
+            </div>
+          </div>
+          <div className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-100 border border-slate-700 font-mono text-lg font-extrabold">
+            {dualStats.blackMoveCount > 0 ? `${dualStats.blackAccuracy}%` : '-'}
+          </div>
+        </div>
+      </div>
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: EvalBar + Board + Controls + Scrubbable Chart */}
+        <div className="lg:col-span-6 xl:col-span-6 space-y-3">
+          {/* FIDE Status Banner if automatic end or draw claimable */}
+          {(fideStatus.isAutomaticOver ||
+            fideStatus.claim.canClaimThreefold ||
+            fideStatus.claim.canClaimFiftyMove) && (
+            <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 px-3.5 py-2.5 text-xs text-amber-200 flex items-center gap-2">
+              <Scale className="w-4 h-4 shrink-0 text-amber-400" />
+              <span>
+                {fideStatus.isAutomaticOver
+                  ? `${fideStatus.reason} (${fideStatus.articleRef})`
+                  : fideStatus.claim.canClaimThreefold
+                  ? `Pengulangan posisi 3x terdeteksi (${fideStatus.claim.repetitionCount}x), berhak klaim remis (FIDE Pasal 9.2).`
+                  : `Aturan 50 langkah tercapai (${fideStatus.claim.fullMovesWithoutProgress} langkah tanpa gerak pion/tangkapan), berhak klaim remis (FIDE Pasal 9.3).`}
+              </span>
+            </div>
+          )}
+
+          {/* EvalBar + Board */}
+          <div className="flex items-stretch gap-2.5">
+            <div className="shrink-0">
+              <EvalBar
+                score={evalBarScore}
+                orientation={orientation}
+                isAnalyzing={evalLoading}
+              />
+            </div>
+            <div className="flex-1 min-w-0">
+              <ChessBoard
+                fen={currentFen}
+                orientation={orientation}
+                interactive={!fideStatus.isAutomaticOver}
+                allowedMoveColor="both"
+                lastMove={viewedMove ? { from: viewedMove.from, to: viewedMove.to } : null}
+                moveBadge={boardMoveBadge}
+                arrows={previewArrows}
+                theme={boardTheme}
+                onMove={playMoveFromBoard}
+              />
+            </div>
+          </div>
+
+          {/* Board Controls */}
           <div className="ui-surface border rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSteps((prev) => prev.slice(0, -1))}
-                disabled={steps.length === 0}
+                onClick={() => {
+                  const next = moves.slice(0, -1);
+                  setMoves(next);
+                  setViewPly(next.length);
+                }}
+                disabled={moves.length === 0}
                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <Undo2 className="w-3.5 h-3.5" />
-                Mundur
+                Hapus Langkah
               </button>
               <button
                 type="button"
-                onClick={() => setSteps([])}
-                disabled={steps.length === 0}
+                onClick={handleResetBoard}
+                disabled={moves.length === 0 && rootFen === DEFAULT_START_FEN}
                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -284,34 +784,54 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               >
                 Balik Papan
               </button>
+              <button
+                type="button"
+                onClick={() => setShowBestArrow((s) => !s)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  showBestArrow
+                    ? 'btn-accent-soft border-accent'
+                    : 'bg-slate-900 border-slate-700 text-slate-400'
+                }`}
+              >
+                Panah Terbaik: {showBestArrow ? 'On' : 'Off'}
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onPracticePosition(currentFen, sanHistory, orientation)}
-              className="px-3.5 py-1.5 rounded-lg btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <Play className="w-3.5 h-3.5" />
-              Latih Posisi Ini vs Stockfish
-            </button>
+            {rootFen === DEFAULT_START_FEN && (
+              <button
+                type="button"
+                onClick={() => onPracticePosition(currentFen, sanHistoryToView, orientation)}
+                className="px-3.5 py-1.5 rounded-lg btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Latih vs Stockfish
+              </button>
+            )}
           </div>
 
-          <p className="text-[11px] text-slate-500 px-1">
-            Tip: Klik-kanan dan geser di papan untuk menggambar panah kalkulasi (Shift = hijau, Ctrl = merah, Alt = biru).
-          </p>
+          {/* Scrubbable Advantage Chart for Self-Play */}
+          <AdvantageChart
+            moves={moves}
+            selectedPly={viewPly}
+            onSelectPly={(ply) => setViewPly(ply)}
+            onScrubEnd={(ply) => {
+              const target = ply === 0 ? rootFen : moves[ply - 1]?.fenAfter ?? rootFen;
+              if (autoAnalyze) void analyzeFen(target, sessionNonceRef.current);
+            }}
+          />
         </div>
 
-        {/* Right: Variations & Statistics */}
-        <div className="lg:col-span-6 xl:col-span-7 space-y-4">
-          {/* Current Opening Info + Breadcrumb Trail */}
+        {/* Right: Engine Eval + Move Critique + Notation + Lichess Explorer */}
+        <div className="lg:col-span-6 xl:col-span-6 space-y-4">
+          {/* Opening & Live Stockfish Engine Card */}
           <div className="ui-surface border rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
                   <BookMarked className="w-3.5 h-3.5" />
-                  Pembukaan Aktif
+                  Analisis Engine & Pembukaan
                 </span>
-                <h3 className="text-base sm:text-lg font-bold text-white mt-0.5">{openingTitle}</h3>
+                <h3 className="text-base font-bold text-white mt-0.5">{openingTitle}</h3>
                 {localOpening && (
                   <p className="text-xs text-slate-300 mt-1 leading-relaxed">{localOpening.entry.idea}</p>
                 )}
@@ -319,63 +839,176 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
 
               <button
                 type="button"
-                onClick={runStockfishEval}
+                onClick={() => void analyzeFen(currentFen, sessionNonceRef.current)}
                 disabled={!engineReady || evalLoading}
                 className="px-3 py-1.5 rounded-xl btn-accent-soft border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
               >
                 {evalLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
-                Evaluasi Stockfish
+                Evaluasi Ulang
               </button>
             </div>
 
-            {/* Interactive Move Breadcrumbs */}
-            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
-              <button
-                type="button"
-                onClick={() => setSteps([])}
-                className={`px-2 py-0.5 rounded text-xs font-mono transition-colors ${
-                  steps.length === 0 ? 'btn-accent font-bold' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                }`}
+            {/* Active Move Classification & Critique */}
+            {viewedMove && (
+              <div
+                className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                  CLASSIFICATION_META[viewedMove.classification].borderClass
+                } ${CLASSIFICATION_META[viewedMove.classification].surfaceClass}`}
               >
-                Awal
-              </button>
-              {steps.map((st, idx) => (
-                <button
-                  key={`${st.uci}-${idx}`}
-                  type="button"
-                  onClick={() => setSteps((prev) => prev.slice(0, idx + 1))}
-                  className={`px-2 py-0.5 rounded text-xs font-mono transition-colors ${
-                    idx === steps.length - 1
-                      ? 'btn-accent font-bold'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  }`}
-                >
-                  {idx % 2 === 0 ? `${Math.floor(idx / 2) + 1}. ` : ''}
-                  {st.san}
-                </button>
-              ))}
-            </div>
-
-            {/* Optional Live Stockfish Top Lines */}
-            {engineEval && engineEval.lines.length > 0 && (
-              <div className="rounded-xl ui-surface-deep border border-slate-800 p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span className="font-semibold text-accent">Evaluasi Stockfish (Depth {engineEval.depth})</span>
-                  <span className="font-mono font-bold text-white">{formatEngineScore(engineEval.score)}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-extrabold text-[11px] ${
+                        CLASSIFICATION_META[viewedMove.classification].badgeBg
+                      } ${CLASSIFICATION_META[viewedMove.classification].badgeText}`}
+                    >
+                      {CLASSIFICATION_META[viewedMove.classification].symbol}
+                    </span>
+                    <span className="font-mono font-bold text-white">
+                      {viewedMove.moveNumber}
+                      {viewedMove.color === 'w' ? '.' : '...'} {viewedMove.san}
+                    </span>
+                    <span className={`font-bold ${CLASSIFICATION_META[viewedMove.classification].textClass}`}>
+                      {CLASSIFICATION_META[viewedMove.classification].label}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-300">
+                    {formatEngineScore(viewedMove.evalBefore)} → {formatEngineScore(viewedMove.evalAfter)}
+                  </span>
                 </div>
-                {engineEval.lines.slice(0, 3).map((line) => (
+                <p className="text-slate-200 leading-relaxed">{viewedMove.deterministicCoach}</p>
+              </div>
+            )}
+
+            {/* Top 3 Stockfish MultiPV Lines */}
+            <div className="rounded-xl ui-surface-deep border border-slate-800 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span className="font-semibold text-accent">
+                  Garis Teratas Stockfish {engineEval ? `(Depth ${engineEval.depth})` : ''}
+                </span>
+                {evalLoading ? (
+                  <span className="font-mono text-accent inline-flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" /> Menghitung...
+                  </span>
+                ) : (
+                  <span className="font-mono font-bold text-white">{formatEngineScore(evalBarScore)}</span>
+                )}
+              </div>
+              {engineEval && engineEval.lines.length > 0 ? (
+                engineEval.lines.slice(0, 3).map((line) => (
                   <div key={line.multipv} className="flex items-center gap-2 text-xs font-mono">
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-accent min-w-[44px] text-center font-bold text-[11px]">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-accent-light min-w-[44px] text-center font-bold text-[11px]">
                       {formatEngineScore(line.score)}
                     </span>
                     <span className="text-slate-300 truncate">{line.pvSan.slice(0, 6).join(' ')}</span>
                   </div>
-                ))}
-              </div>
-            )}
+                ))
+              ) : (
+                <p className="text-[11px] text-slate-500">
+                  {autoAnalyze ? 'Menunggu hasil evaluasi engine...' : 'Auto-Eval dimatikan. Klik "Evaluasi Ulang" untuk menghitung.'}
+                </p>
+              )}
+            </div>
           </div>
 
-          {/* Warning Banner (Offline / Rate Limit) */}
+          {/* 2-Column Notation Sheet (Both Sides with Classification Badges) */}
+          <div className="ui-surface border rounded-2xl overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between ui-surface-deep">
+              <span className="text-xs font-bold text-slate-200 inline-flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5 text-accent" />
+                Notasi Analisis ({moves.length} ply)
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setViewPly(0)}
+                  disabled={viewPly === 0}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
+                >
+                  <ChevronFirst className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewPly((p) => Math.max(0, p - 1))}
+                  disabled={viewPly === 0}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewPly((p) => Math.min(moves.length, p + 1))}
+                  disabled={viewPly >= moves.length}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewPly(moves.length)}
+                  disabled={viewPly >= moves.length}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
+                >
+                  <ChevronLast className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-40 overflow-y-auto p-2">
+              {moveRows.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-500">
+                  Gerakkan bidak Putih atau Hitam di papan untuk mulai bermain sendiri.
+                </div>
+              ) : (
+                <div className="space-y-0.5 font-mono text-xs">
+                  {moveRows.map((row) => (
+                    <div key={row.moveNumber} className="grid grid-cols-12 items-center px-2 py-0.5">
+                      <span className="col-span-2 text-slate-500">{row.moveNumber}.</span>
+                      {row.white ? (
+                        <button
+                          type="button"
+                          onClick={() => setViewPly(row.white!.ply)}
+                          className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between ${
+                            viewPly === row.white.ply
+                              ? 'bg-accent-soft text-white font-bold'
+                              : 'text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{row.white.san}</span>
+                          <span className={`text-[10px] font-extrabold ${CLASSIFICATION_META[row.white.classification].textClass}`}>
+                            {CLASSIFICATION_META[row.white.classification].symbol}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="col-span-5" />
+                      )}
+
+                      {row.black ? (
+                        <button
+                          type="button"
+                          onClick={() => setViewPly(row.black!.ply)}
+                          className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between ${
+                            viewPly === row.black.ply
+                              ? 'bg-accent-soft text-white font-bold'
+                              : 'text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{row.black.san}</span>
+                          <span className={`text-[10px] font-extrabold ${CLASSIFICATION_META[row.black.classification].textClass}`}>
+                            {CLASSIFICATION_META[row.black.classification].symbol}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="col-span-5" />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Lichess Opening Explorer Database Table */}
           {warning && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
@@ -383,16 +1016,38 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             </div>
           )}
 
-          {/* Candidate Moves Table */}
           <div className="ui-surface border rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between ui-surface-deep">
-              <span className="text-xs font-bold text-white">
-                Variasi Langkah Populer ({explorerData?.source === 'offline-book' ? 'Buku Lokal' : database === 'masters' ? 'Lichess Masters' : 'Lichess 1600–2500'})
-              </span>
-              {loading ? (
-                <span className="text-xs text-accent inline-flex items-center gap-1.5 font-mono">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Memuat variasi...
+            <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 ui-surface-deep">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-white">Opening Explorer</span>
+                <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDatabase('masters')}
+                    className={`px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1 ${
+                      database === 'masters' ? 'btn-accent' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Globe2 className="w-3 h-3" />
+                    Master
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDatabase('lichess')}
+                    className={`px-2 py-0.5 rounded font-semibold inline-flex items-center gap-1 ${
+                      database === 'lichess' ? 'btn-accent' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Users className="w-3 h-3" />
+                    Klub
+                  </button>
+                </div>
+              </div>
+
+              {explorerLoading ? (
+                <span className="text-xs text-accent inline-flex items-center gap-1 font-mono">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Memuat...
                 </span>
               ) : totalPosGames > 0 ? (
                 <span className="text-[11px] font-mono text-slate-400">
@@ -401,13 +1056,13 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               ) : null}
             </div>
 
-            {!loading && (!explorerData || explorerData.moves.length === 0) ? (
-              <div className="p-8 text-center text-xs text-slate-400">
-                Belum ada partai master yang tercatat untuk posisi ini (kemungkinan sudah masuk jalur baru / novelty).
-                Gunakan tombol <strong className="text-slate-200">Evaluasi Stockfish</strong> di atas untuk menilai posisi ini.
+            {!explorerLoading && (!explorerData || explorerData.moves.length === 0) ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Belum ada catatan partai master pada posisi ini (jalur baru / middlegame). Lanjutkan bermain sendiri di
+                papan dengan panduan Stockfish di atas.
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/70">
+              <div className="divide-y divide-slate-800/70 max-h-64 overflow-y-auto">
                 {explorerData?.moves.map((m) => {
                   const wPct = m.total > 0 ? Math.round((m.white / m.total) * 100) : 0;
                   const dPct = m.total > 0 ? Math.round((m.draws / m.total) * 100) : 0;
@@ -420,21 +1075,18 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                       onClick={() => playExplorerMove(m)}
                       onMouseEnter={() => setHoveredMove(m)}
                       onMouseLeave={() => setHoveredMove(null)}
-                      className="w-full px-4 py-2.5 hover:bg-slate-800/45 transition-colors grid grid-cols-12 items-center gap-2 text-left"
+                      className="w-full px-4 py-2 hover:bg-slate-800/45 transition-colors grid grid-cols-12 items-center gap-2 text-left"
                     >
                       <span className="col-span-2 font-mono text-sm font-bold text-white">{m.san}</span>
-                      <span className="col-span-3 text-[11px] font-mono text-slate-400">
-                        {m.total.toLocaleString('id-ID')} game
-                        {m.averageRating ? ` • ~${m.averageRating}` : ''}
+                      <span className="col-span-3 text-[11px] font-mono text-slate-400 truncate">
+                        {m.total.toLocaleString('id-ID')}
                       </span>
-
-                      {/* Win / Draw / Loss stacked bar */}
-                      <div className="col-span-7 flex items-center gap-2">
-                        <div className="flex-1 h-4 rounded-md overflow-hidden flex text-[10px] font-mono font-bold border border-slate-700/70">
+                      <div className="col-span-7">
+                        <div className="h-4 rounded-md overflow-hidden flex text-[10px] font-mono font-bold border border-slate-700/70">
                           {wPct > 0 && (
                             <div
                               style={{ width: `${wPct}%` }}
-                              className="bg-slate-100 text-slate-900 flex items-center justify-center truncate"
+                              className="bg-slate-100 text-slate-900 flex items-center justify-center"
                               title={`Putih Menang: ${wPct}%`}
                             >
                               {wPct >= 14 ? `${wPct}%` : ''}
@@ -443,7 +1095,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                           {dPct > 0 && (
                             <div
                               style={{ width: `${dPct}%` }}
-                              className="bg-slate-500 text-white flex items-center justify-center truncate"
+                              className="bg-slate-500 text-white flex items-center justify-center"
                               title={`Remis: ${dPct}%`}
                             >
                               {dPct >= 14 ? `${dPct}%` : ''}
@@ -452,7 +1104,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                           {bPct > 0 && (
                             <div
                               style={{ width: `${bPct}%` }}
-                              className="bg-slate-900 text-slate-200 flex items-center justify-center truncate"
+                              className="bg-slate-900 text-slate-200 flex items-center justify-center"
                               title={`Hitam Menang: ${bPct}%`}
                             >
                               {bPct >= 14 ? `${bPct}%` : ''}
