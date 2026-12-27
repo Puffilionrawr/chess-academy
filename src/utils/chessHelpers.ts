@@ -92,6 +92,7 @@ export const DIFFICULTY_PRESETS: DifficultyPreset[] = [
 
 export interface ClassificationMeta {
   label: string;
+  shortLabel: string;
   symbol: string;
   badgeBg: string;
   badgeText: string;
@@ -101,9 +102,15 @@ export interface ClassificationMeta {
   hex: string;
 }
 
+/**
+ * 10-tier move classification palette modeled on Chess.com Game Review:
+ * Book, Brilliant (!!), Great (!), Best (★), Excellent (✓✓), Good (✓),
+ * Inaccuracy (?!), Mistake (?), Miss (✕), Blunder (??)
+ */
 export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta> = {
   book: {
     label: 'Langkah Teori',
+    shortLabel: 'Teori',
     symbol: '📖',
     badgeBg: 'bg-amber-700',
     badgeText: 'text-amber-50',
@@ -114,6 +121,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   brilliant: {
     label: 'Brilian',
+    shortLabel: 'Brilian',
     symbol: '!!',
     badgeBg: 'bg-cyan-500',
     badgeText: 'text-slate-950',
@@ -122,8 +130,20 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
     surfaceClass: 'bg-cyan-500/15',
     hex: '#06b6d4',
   },
+  great: {
+    label: 'Langkah Hebat',
+    shortLabel: 'Hebat',
+    symbol: '!',
+    badgeBg: 'bg-sky-500',
+    badgeText: 'text-slate-950',
+    textClass: 'text-sky-300',
+    borderClass: 'border-sky-400/50',
+    surfaceClass: 'bg-sky-500/15',
+    hex: '#38bdf8',
+  },
   best: {
     label: 'Langkah Terbaik',
+    shortLabel: 'Terbaik',
     symbol: '★',
     badgeBg: 'bg-emerald-500',
     badgeText: 'text-slate-950',
@@ -134,7 +154,8 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   excellent: {
     label: 'Sangat Bagus',
-    symbol: '!',
+    shortLabel: 'S. Bagus',
+    symbol: '✓✓',
     badgeBg: 'bg-teal-500',
     badgeText: 'text-slate-950',
     textClass: 'text-teal-300',
@@ -144,6 +165,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   good: {
     label: 'Bagus',
+    shortLabel: 'Bagus',
     symbol: '✓',
     badgeBg: 'bg-lime-600',
     badgeText: 'text-slate-950',
@@ -154,6 +176,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   inaccuracy: {
     label: 'Kurang Akurat',
+    shortLabel: 'Inakurasi',
     symbol: '?!',
     badgeBg: 'bg-yellow-400',
     badgeText: 'text-slate-950',
@@ -164,6 +187,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   mistake: {
     label: 'Kesalahan',
+    shortLabel: 'Kesalahan',
     symbol: '?',
     badgeBg: 'bg-orange-500',
     badgeText: 'text-slate-950',
@@ -172,8 +196,20 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
     surfaceClass: 'bg-orange-500/12',
     hex: '#f97316',
   },
+  miss: {
+    label: 'Peluang Terlewat',
+    shortLabel: 'Terlewat',
+    symbol: '✕',
+    badgeBg: 'bg-rose-400',
+    badgeText: 'text-slate-950',
+    textClass: 'text-rose-300',
+    borderClass: 'border-rose-400/50',
+    surfaceClass: 'bg-rose-400/15',
+    hex: '#fb7185',
+  },
   blunder: {
     label: 'Blunder',
+    shortLabel: 'Blunder',
     symbol: '??',
     badgeBg: 'bg-rose-600',
     badgeText: 'text-white',
@@ -184,9 +220,24 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
 };
 
+export function emptyClassificationCounts(): Record<MoveClassification, number> {
+  return {
+    book: 0,
+    brilliant: 0,
+    great: 0,
+    best: 0,
+    excellent: 0,
+    good: 0,
+    inaccuracy: 0,
+    mistake: 0,
+    miss: 0,
+    blunder: 0,
+  };
+}
+
 /**
- * Convert an EngineScore (always from White's perspective) to White's expected winning chance (0..100).
- * Uses the standard Lichess sigmoid curve calibrated against grandmaster games.
+ * Convert an EngineScore (always from White's perspective) to White's Expected Points (0..100).
+ * Uses the standard calibrated chess win-probability sigmoid curve.
  */
 export function scoreToWhiteWinPct(score: EngineScore): number {
   if (score.mate !== null) {
@@ -200,7 +251,7 @@ export function scoreToWhiteWinPct(score: EngineScore): number {
 }
 
 /**
- * Expected winning chance (0..100) from a specific side's perspective.
+ * Expected Points (0..100) from a specific side's perspective.
  */
 export function scoreToSideWinPct(score: EngineScore, side: PieceColor): number {
   const whitePct = scoreToWhiteWinPct(score);
@@ -235,7 +286,7 @@ export function formatEngineScore(score: EngineScore): string {
 }
 
 /**
- * Lichess-style per-move accuracy (0..100) based on win-percentage drop.
+ * CAPS2 / Lichess-style per-move accuracy (0..100) based on Expected Points loss.
  */
 export function winLossToMoveAccuracy(winProbLoss: number): number {
   const loss = Math.max(0, winProbLoss);
@@ -252,70 +303,126 @@ export function computeAverageAccuracy(winLosses: number[]): number {
   return Math.round((sum / winLosses.length) * 10) / 10;
 }
 
-/**
- * Classify a move from win probability loss, centipawn loss, book status,
- * true tactical sacrifice detection, and MultiPV gap against the 2nd-best option.
- */
-export function classifyMove(params: {
+export interface ClassifyMoveInput {
   playedUci: string;
   bestMoveUci: string | null;
+  /** Expected Points drop for moving side (0..100) */
   winProbLoss: number;
+  /** Centipawn drop for moving side */
   cpLoss: number;
   inBook: boolean;
+  /** Player's expected points (0..100) BEFORE move */
+  evalBeforeWinPct: number;
+  /** Player's expected points (0..100) AFTER move */
+  evalAfterWinPct: number;
+  /** True non-recapture piece sacrifice */
   isSacrifice?: boolean;
-  evalBeforeSideCp?: number;
-  evalAfterSideCp: number;
+  /** Was the moving side already in check before this move (forced escape is not Brilliant) */
+  wasInCheckBefore?: boolean;
+  /** Expected Points gap between PV #1 and PV #2 (0..100) */
+  secondBestGapWinPct?: number;
+  /** Centipawn gap between PV #1 and PV #2 */
   secondBestGapCp?: number;
-}): MoveClassification {
+  /** Did the player miss a forced mate? */
+  missedMate?: boolean;
+  /** Did the player allow a forced mate for opponent? */
+  allowedMate?: boolean;
+  /** Number of legal moves available in the position (1 legal move is forced, never Great/Brilliant) */
+  legalMoveCount?: number;
+}
+
+/**
+ * Chess.com Expected Points inspired 10-tier move classifier:
+ * - Book: standard opening book line with minimal loss
+ * - Brilliant (!!): genuine piece sacrifice that is best/near-best, not already crushing, keeps >= ~equal, meaningful edge
+ * - Great (!): critical only-move (PV#1 far ahead of PV#2) that saves or wins a decisive position
+ * - Best (★): engine top move or <= 0.5% EP loss
+ * - Excellent (✓✓): <= 2.0% EP loss
+ * - Good (✓): <= 5.0% EP loss
+ * - Inaccuracy (?!): <= 10.0% EP loss
+ * - Miss (✕): missed a big winning chance / forced mate (EP loss >= 14% from winning position), yet position remains playable (>= 42% EP)
+ * - Mistake (?): <= 20.0% EP loss
+ * - Blunder (??): > 20.0% EP loss or allowed forced mate
+ */
+export function classifyMove(input: ClassifyMoveInput): MoveClassification {
   const {
     playedUci,
     bestMoveUci,
     winProbLoss,
-    cpLoss,
     inBook,
-    isSacrifice,
-    evalBeforeSideCp = 0,
-    evalAfterSideCp,
+    evalBeforeWinPct,
+    evalAfterWinPct,
+    isSacrifice = false,
+    wasInCheckBefore = false,
+    secondBestGapWinPct = 0,
     secondBestGapCp = 0,
-  } = params;
+    missedMate = false,
+    allowedMate = false,
+    legalMoveCount = 20,
+  } = input;
 
-  if (inBook && winProbLoss <= 4) {
+  if (inBook && winProbLoss <= 3.0) {
     return 'book';
   }
 
   const isExactBest = bestMoveUci !== null && playedUci === bestMoveUci;
 
-  // Sharper Brilliant (!!) heuristic:
-  // Must be best (or virtually tied), involve a genuine non-trivial sacrifice,
-  // not already completely winning (+5.5 or higher before move), keep at least equality,
-  // and either stand clearly above the 2nd-best move or hold strong dynamic value.
+  // Forced single legal move -> simply Best, never Great or Brilliant
+  if (legalMoveCount <= 1) {
+    return 'best';
+  }
+
+  // Brilliant (!!): genuine sacrifice, not escaping check, not already completely winning (> 88% EP),
+  // keeps at least rough equality (>= 45% EP), and stands clearly ahead or maintains winning initiative
   if (
-    (isExactBest || winProbLoss <= 0.8) &&
+    (isExactBest || winProbLoss <= 2.0) &&
     isSacrifice &&
-    evalBeforeSideCp <= 550 &&
-    evalAfterSideCp >= -30 &&
-    (secondBestGapCp >= 90 || evalAfterSideCp >= 120)
+    !wasInCheckBefore &&
+    evalBeforeWinPct < 88 &&
+    evalAfterWinPct >= 45 &&
+    (secondBestGapWinPct >= 6 || secondBestGapCp >= 90 || evalAfterWinPct >= 62)
   ) {
     return 'brilliant';
   }
 
-  if (isExactBest || (winProbLoss <= 1.5 && cpLoss <= 15)) {
+  // Great Move (!): critical only-move where PV #2 drops sharply (>= 14% EP or >= 180 cp worse)
+  // in a non-trivial position (not already completely winning > 92% or completely lost < 35%)
+  if (
+    (isExactBest || winProbLoss <= 1.0) &&
+    evalBeforeWinPct < 92 &&
+    evalAfterWinPct >= 35 &&
+    (secondBestGapWinPct >= 14 || secondBestGapCp >= 180)
+  ) {
+    return 'great';
+  }
+
+  if (isExactBest || winProbLoss <= 0.5) {
     return 'best';
   }
 
-  if (winProbLoss <= 4.5 && cpLoss <= 45) {
+  if (winProbLoss <= 2.0) {
     return 'excellent';
   }
 
-  if (winProbLoss <= 9 && cpLoss <= 95) {
+  if (winProbLoss <= 5.0) {
     return 'good';
   }
 
-  if (winProbLoss <= 16) {
+  if (allowedMate) {
+    return 'blunder';
+  }
+
+  // Miss (✕): had a clear winning chance (or forced mate) and threw away >= 14% EP,
+  // yet the resulting position is still equal or better (>= 42% EP) rather than losing
+  if ((missedMate || (evalBeforeWinPct >= 64 && winProbLoss >= 14.0)) && evalAfterWinPct >= 42) {
+    return 'miss';
+  }
+
+  if (winProbLoss <= 10.0) {
     return 'inaccuracy';
   }
 
-  if (winProbLoss <= 27) {
+  if (winProbLoss <= 20.0) {
     return 'mistake';
   }
 

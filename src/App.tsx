@@ -58,6 +58,7 @@ import {
   PIECE_NAMES_ID,
   classifyMove,
   computeAverageAccuracy,
+  emptyClassificationCounts,
   formatEngineScore,
   scoreToSideCp,
   scoreToSideWinPct,
@@ -77,6 +78,7 @@ import { AcademyView } from './components/AcademyView';
 import { AdvantageChart } from './components/AdvantageChart';
 import { ChessBoard } from './components/ChessBoard';
 import { CoachPanel } from './components/CoachPanel';
+import { ConfirmModal } from './components/ConfirmModal';
 import { EvalBar } from './components/EvalBar';
 import { OpeningExplorerView } from './components/OpeningExplorerView';
 import { ReviewHistoryView } from './components/ReviewHistoryView';
@@ -86,17 +88,12 @@ const START_FEN = new Chess().fen();
 
 type NavTab = 'play' | 'academy' | 'explorer' | 'history';
 
-function emptyClassificationCounts(): Record<MoveClassification, number> {
-  return {
-    book: 0,
-    brilliant: 0,
-    best: 0,
-    excellent: 0,
-    good: 0,
-    inaccuracy: 0,
-    mistake: 0,
-    blunder: 0,
-  };
+interface PendingConfirm {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  tone: 'danger' | 'warning';
+  action: () => void;
 }
 
 export function App() {
@@ -127,8 +124,9 @@ export function App() {
   const [liveAnalysis, setLiveAnalysis] = useState<EngineAnalysis | null>(null);
   const [showHintArrow, setShowHintArrow] = useState(false);
 
-  // Premove queue (#1)
+  // Premove queue (#1) & Confirmation modal (#8)
   const [queuedPremove, setQueuedPremove] = useState<PremoveAction | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
   // Post-game / Review state
   const [gameOverState, setGameOverState] = useState<{
@@ -728,6 +726,8 @@ export function App() {
       const chess = new Chess(fenBefore);
       if (chess.turn() !== playerColor) return false;
 
+      const wasInCheckBefore = chess.isCheck();
+      const legalMoveCount = chess.moves().length;
       const moveResult = chess.move({ from, to, promotion });
       if (!moveResult) return false;
 
@@ -860,6 +860,15 @@ export function App() {
                 )
               : 0;
 
+          const secondBestGapWinPct =
+            beforeAnalysis.lines.length >= 2
+              ? Math.max(
+                  0,
+                  scoreToSideWinPct(beforeAnalysis.lines[0].score, playerColor) -
+                    scoreToSideWinPct(beforeAnalysis.lines[1].score, playerColor)
+                )
+              : 0;
+
           const inBook = isMoveInOpeningBook(sanHistory);
           const facts = extractTacticalFacts({
             fenBefore,
@@ -890,10 +899,15 @@ export function App() {
                 winProbLoss,
                 cpLoss,
                 inBook,
+                evalBeforeWinPct: winBefore,
+                evalAfterWinPct: winAfter,
                 isSacrifice,
-                evalBeforeSideCp: cpBefore,
-                evalAfterSideCp: cpAfter,
+                wasInCheckBefore,
+                secondBestGapWinPct,
                 secondBestGapCp,
+                missedMate: facts.missedMate,
+                allowedMate: facts.allowedMate,
+                legalMoveCount,
               });
 
           const bestLineSan =
@@ -1025,6 +1039,53 @@ export function App() {
 
     const nextFen = nextMoves.length > 0 ? nextMoves[nextMoves.length - 1].fenAfter : START_FEN;
     void preAnalyzePosition(nextFen, nonce);
+  };
+
+  const hasActiveUnfinishedGame = moves.length > 0 && !gameOverState && !isReviewMode;
+
+  const requestStartNewGame = (customColor?: PieceColor, customDiff?: DifficultyPreset) => {
+    const nextColor = customColor ?? playerColor;
+    const isColorSwitch = customColor !== undefined && customColor !== playerColor;
+    if (hasActiveUnfinishedGame) {
+      setPendingConfirm({
+        title: isColorSwitch ? 'Ganti Warna & Mulai Ulang?' : 'Mulai Permainan Baru?',
+        message: isColorSwitch
+          ? `Kamu sedang berada di tengah partai (${moves.length} ply). Mengganti warna ke ${nextColor === 'w' ? 'Putih' : 'Hitam'} akan mereset partai yang sedang berjalan.`
+          : `Partai yang sedang berlangsung (${moves.length} ply) belum selesai dan akan direset. Gunakan "Akhiri & Review" jika ingin menyimpannya ke Riwayat terlebih dahulu.`,
+        confirmLabel: isColorSwitch ? 'Ya, Ganti & Reset' : 'Ya, Mulai Baru',
+        tone: 'warning',
+        action: () => void startNewGame(customColor, customDiff),
+      });
+      return;
+    }
+    void startNewGame(customColor, customDiff);
+  };
+
+  const requestEndAndReview = () => {
+    if (moves.length === 0) return;
+    setPendingConfirm({
+      title: 'Akhiri Partai & Buka Review?',
+      message:
+        'Partai aktif akan dihentikan sekarang, disimpan ke tab Riwayat, lalu seluruh evaluasi Stockfish serta grafik keunggulan akan dibuka penuh.',
+      confirmLabel: 'Ya, Akhiri & Review',
+      tone: 'danger',
+      action: () => handleEndAndReview(),
+    });
+  };
+
+  const requestPracticeFromExplorer = (fen: string, sanMoves: string[], orient: PieceColor) => {
+    if (hasActiveUnfinishedGame) {
+      setPendingConfirm({
+        title: 'Ganti Partai Aktif dengan Posisi Explorer?',
+        message:
+          'Kamu masih memiliki partai yang belum selesai di tab Bermain. Memulai latihan dari posisi Explorer akan menggantikan partai tersebut.',
+        confirmLabel: 'Ya, Latih Posisi Ini',
+        tone: 'warning',
+        action: () => void handlePracticeFromExplorer(fen, sanMoves, orient),
+      });
+      return;
+    }
+    void handlePracticeFromExplorer(fen, sanMoves, orient);
   };
 
   const handleEndAndReview = () => {
@@ -1197,6 +1258,7 @@ export function App() {
       viewedMove.bestMoveUci !== viewedMove.uci &&
       (viewedMove.classification === 'inaccuracy' ||
         viewedMove.classification === 'mistake' ||
+        viewedMove.classification === 'miss' ||
         viewedMove.classification === 'blunder')
     ) {
       arrows.push({
@@ -1471,7 +1533,7 @@ export function App() {
                 <div className="inline-flex rounded-lg ui-surface-deep border border-slate-800 p-0.5 text-xs">
                   <button
                     type="button"
-                    onClick={() => startNewGame('w', difficulty)}
+                    onClick={() => requestStartNewGame('w', difficulty)}
                     className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
                       playerColor === 'w' ? 'bg-slate-200 text-slate-950' : 'text-slate-400 hover:text-slate-200'
                     }`}
@@ -1480,7 +1542,7 @@ export function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => startNewGame('b', difficulty)}
+                    onClick={() => requestStartNewGame('b', difficulty)}
                     className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
                       playerColor === 'b' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
@@ -1520,7 +1582,7 @@ export function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => startNewGame(playerColor, difficulty)}
+                  onClick={() => requestStartNewGame(playerColor, difficulty)}
                   className="px-3.5 py-1.5 rounded-xl btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -1534,7 +1596,7 @@ export function App() {
                 <span className="font-semibold">{reviewMetaLabel}</span>
                 <button
                   type="button"
-                  onClick={() => startNewGame(playerColor, difficulty)}
+                  onClick={() => requestStartNewGame(playerColor, difficulty)}
                   className="font-semibold text-accent-light hover:text-white underline"
                 >
                   Mulai Partai Standar Baru
@@ -1761,7 +1823,7 @@ export function App() {
                   {!isReviewMode && moves.length > 0 && (
                     <button
                       type="button"
-                      onClick={handleEndAndReview}
+                      onClick={requestEndAndReview}
                       className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <Flag className="w-3.5 h-3.5" />
@@ -1791,29 +1853,30 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
                       {(
                         [
-                          { cls: 'brilliant', short: 'Brilian' },
-                          { cls: 'best', short: 'Terbaik' },
-                          { cls: 'excellent', short: 'S. Bagus' },
-                          { cls: 'inaccuracy', short: 'Inakurasi' },
-                          { cls: 'mistake', short: 'Kesalahan' },
-                          { cls: 'blunder', short: 'Blunder' },
-                        ] as { cls: MoveClassification; short: string }[]
-                      ).map(({ cls, short }) => {
+                          'brilliant',
+                          'great',
+                          'best',
+                          'inaccuracy',
+                          'mistake',
+                          'miss',
+                          'blunder',
+                        ] as MoveClassification[]
+                      ).map((cls) => {
                         const meta = CLASSIFICATION_META[cls];
                         return (
                           <div
                             key={cls}
                             title={meta.label}
-                            className="rounded-xl ui-surface-deep border border-slate-800 px-2 py-2 text-center"
+                            className="rounded-xl ui-surface-deep border border-slate-800 px-1.5 py-2 text-center"
                           >
                             <div className={`text-xs font-extrabold ${meta.textClass}`}>{meta.symbol}</div>
                             <div className="text-base font-mono font-bold text-white mt-0.5">
                               {playerStats.counts[cls]}
                             </div>
-                            <div className="text-[10px] text-slate-400">{short}</div>
+                            <div className="text-[10px] text-slate-400">{meta.shortLabel}</div>
                           </div>
                         );
                       })}
@@ -1988,7 +2051,7 @@ export function App() {
             boardTheme={settings.boardTheme}
             engineReady={engineStatus === 'ready'}
             onPracticePosition={(fen, sanMoves, orient) =>
-              void handlePracticeFromExplorer(fen, sanMoves, orient)
+              requestPracticeFromExplorer(fen, sanMoves, orient)
             }
           />
         )}
@@ -2015,6 +2078,20 @@ export function App() {
         engineFallbackNotice={engineFallbackNotice}
         onUpdate={(next) => setSettings(next)}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title ?? ''}
+        message={pendingConfirm?.message ?? ''}
+        confirmLabel={pendingConfirm?.confirmLabel}
+        tone={pendingConfirm?.tone}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          const fn = pendingConfirm?.action;
+          setPendingConfirm(null);
+          fn?.();
+        }}
       />
     </div>
   );

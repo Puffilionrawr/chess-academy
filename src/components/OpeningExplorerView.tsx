@@ -35,7 +35,6 @@ import type {
   BoardArrow,
   EngineAnalysis,
   EngineScore,
-  MoveClassification,
   MoveRecord,
   PieceColor,
   PieceType,
@@ -44,6 +43,7 @@ import {
   CLASSIFICATION_META,
   classifyMove,
   computeAverageAccuracy,
+  emptyClassificationCounts,
   formatEngineScore,
   scoreToSideCp,
   scoreToSideWinPct,
@@ -51,6 +51,7 @@ import {
 import { evaluateFideStatus } from '../utils/fideRules';
 import { AdvantageChart } from './AdvantageChart';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
+import { ConfirmModal } from './ConfirmModal';
 import { EvalBar } from './EvalBar';
 
 interface OpeningExplorerViewProps {
@@ -72,19 +73,6 @@ const POPULAR_STARTERS: { label: string; moves: string[] }[] = [
   { label: 'India Raja (KID)', moves: ['d4', 'Nf6', 'c4', 'g6', 'Nc3', 'Bg7', 'e4', 'd6'] },
 ];
 
-function emptyCounts(): Record<MoveClassification, number> {
-  return {
-    book: 0,
-    brilliant: 0,
-    best: 0,
-    excellent: 0,
-    good: 0,
-    inaccuracy: 0,
-    mistake: 0,
-    blunder: 0,
-  };
-}
-
 export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   boardTheme,
   engineReady,
@@ -97,10 +85,11 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const [autoAnalyze, setAutoAnalyze] = useState<boolean>(true);
   const [showBestArrow, setShowBestArrow] = useState<boolean>(true);
 
-  // Custom FEN loader
+  // Custom FEN loader & Reset confirmation
   const [fenInputOpen, setFenInputOpen] = useState(false);
   const [fenDraft, setFenDraft] = useState('');
   const [fenError, setFenError] = useState<string | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   // Explorer API state
   const [database, setDatabase] = useState<ExplorerDatabase>('masters');
@@ -137,8 +126,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
 
   // Accuracy & counts for BOTH White and Black!
   const dualStats = useMemo(() => {
-    const whiteCounts = emptyCounts();
-    const blackCounts = emptyCounts();
+    const whiteCounts = emptyClassificationCounts();
+    const blackCounts = emptyClassificationCounts();
     const whiteLosses: number[] = [];
     const blackLosses: number[] = [];
 
@@ -229,6 +218,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
       const fenBefore = viewPly === 0 ? rootFen : baseMoves[baseMoves.length - 1]?.fenAfter ?? rootFen;
 
       const chess = new Chess(fenBefore);
+      const wasInCheckBefore = chess.isCheck();
+      const legalMoveCount = chess.moves().length;
       const res = chess.move({ from, to, promotion });
       if (!res) return false;
 
@@ -357,6 +348,15 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   )
                 : 0;
 
+            const secondBestGapWinPct =
+              beforeAnalysis.lines.length >= 2
+                ? Math.max(
+                    0,
+                    scoreToSideWinPct(beforeAnalysis.lines[0].score, movingColor) -
+                      scoreToSideWinPct(beforeAnalysis.lines[1].score, movingColor)
+                  )
+                : 0;
+
             const facts = extractTacticalFacts({
               fenBefore,
               fenAfter,
@@ -384,10 +384,15 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   winProbLoss,
                   cpLoss,
                   inBook,
+                  evalBeforeWinPct: winBefore,
+                  evalAfterWinPct: winAfter,
                   isSacrifice,
-                  evalBeforeSideCp: cpBefore,
-                  evalAfterSideCp: cpAfter,
+                  wasInCheckBefore,
+                  secondBestGapWinPct,
                   secondBestGapCp,
+                  missedMate: facts.missedMate,
+                  allowedMate: facts.allowedMate,
+                  legalMoveCount,
                 });
 
             const bestLineSan =
@@ -677,11 +682,13 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               Akurasi Putih ({dualStats.whiteMoveCount} langkah)
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 mt-1">
-              <span className="text-cyan-300">!! {dualStats.whiteCounts.brilliant}</span>
-              <span className="text-emerald-300">★ {dualStats.whiteCounts.best}</span>
-              <span className="text-yellow-300">?! {dualStats.whiteCounts.inaccuracy}</span>
-              <span className="text-orange-300">? {dualStats.whiteCounts.mistake}</span>
-              <span className="text-rose-400">?? {dualStats.whiteCounts.blunder}</span>
+              <span className="text-cyan-300" title="Brilian">!! {dualStats.whiteCounts.brilliant}</span>
+              <span className="text-sky-300" title="Hebat">! {dualStats.whiteCounts.great}</span>
+              <span className="text-emerald-300" title="Terbaik">★ {dualStats.whiteCounts.best}</span>
+              <span className="text-yellow-300" title="Kurang Akurat">?! {dualStats.whiteCounts.inaccuracy}</span>
+              <span className="text-orange-300" title="Kesalahan">? {dualStats.whiteCounts.mistake}</span>
+              <span className="text-rose-300" title="Peluang Terlewat">✕ {dualStats.whiteCounts.miss}</span>
+              <span className="text-rose-400" title="Blunder">?? {dualStats.whiteCounts.blunder}</span>
             </div>
           </div>
           <div className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-950 font-mono text-lg font-extrabold">
@@ -695,11 +702,13 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               Akurasi Hitam ({dualStats.blackMoveCount} langkah)
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400 mt-1">
-              <span className="text-cyan-300">!! {dualStats.blackCounts.brilliant}</span>
-              <span className="text-emerald-300">★ {dualStats.blackCounts.best}</span>
-              <span className="text-yellow-300">?! {dualStats.blackCounts.inaccuracy}</span>
-              <span className="text-orange-300">? {dualStats.blackCounts.mistake}</span>
-              <span className="text-rose-400">?? {dualStats.blackCounts.blunder}</span>
+              <span className="text-cyan-300" title="Brilian">!! {dualStats.blackCounts.brilliant}</span>
+              <span className="text-sky-300" title="Hebat">! {dualStats.blackCounts.great}</span>
+              <span className="text-emerald-300" title="Terbaik">★ {dualStats.blackCounts.best}</span>
+              <span className="text-yellow-300" title="Kurang Akurat">?! {dualStats.blackCounts.inaccuracy}</span>
+              <span className="text-orange-300" title="Kesalahan">? {dualStats.blackCounts.mistake}</span>
+              <span className="text-rose-300" title="Peluang Terlewat">✕ {dualStats.blackCounts.miss}</span>
+              <span className="text-rose-400" title="Blunder">?? {dualStats.blackCounts.blunder}</span>
             </div>
           </div>
           <div className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-100 border border-slate-700 font-mono text-lg font-extrabold">
@@ -770,7 +779,13 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleResetBoard}
+                onClick={() => {
+                  if (moves.length >= 2) {
+                    setConfirmResetOpen(true);
+                  } else {
+                    handleResetBoard();
+                  }
+                }}
                 disabled={moves.length === 0 && rootFen === DEFAULT_START_FEN}
                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
               >
@@ -1120,6 +1135,19 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
           </div>
         </div>
       </div>
+      <ConfirmModal
+        open={confirmResetOpen}
+        tone="warning"
+        title="Reset Papan Analisis?"
+        message="Seluruh langkah dan hasil evaluasi pada papan analisis mandiri saat ini akan dihapus dan dikembalikan ke posisi awal."
+        confirmLabel="Ya, Reset Papan"
+        cancelLabel="Batal"
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={() => {
+          handleResetBoard();
+          setConfirmResetOpen(false);
+        }}
+      />
     </div>
   );
 };

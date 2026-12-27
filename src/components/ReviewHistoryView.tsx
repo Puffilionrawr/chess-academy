@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Award, BookOpen, Calendar, PlayCircle, Trash2, TrendingUp } from 'lucide-react';
 import { ACADEMY_LESSONS } from '../data/curriculum';
 import type { SavedGameSummary } from '../types/chess';
 import type { AcademyProgress } from '../utils/storage';
+import { ConfirmModal } from './ConfirmModal';
 
 interface ReviewHistoryViewProps {
   games: SavedGameSummary[];
@@ -28,14 +29,16 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
   onGoToAcademy,
   onGoToPlay,
 }) => {
+  const [pendingDelete, setPendingDelete] = useState<SavedGameSummary | null>(null);
+
   const avgAccuracy =
     games.length > 0
       ? Math.round((games.reduce((s, g) => s + g.playerAccuracy, 0) / games.length) * 10) / 10
       : 0;
 
   const totalBlunders = games.reduce((s, g) => s + (g.counts.blunder ?? 0), 0);
-  const totalBestAndBrilliant = games.reduce(
-    (s, g) => s + (g.counts.best ?? 0) + (g.counts.brilliant ?? 0),
+  const totalHighlights = games.reduce(
+    (s, g) => s + (g.counts.best ?? 0) + (g.counts.great ?? 0) + (g.counts.brilliant ?? 0),
     0
   );
   const totalDrills = ACADEMY_LESSONS.reduce((s, l) => s + l.drills.length, 0);
@@ -58,10 +61,10 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
         <div className="ui-surface border rounded-2xl p-4">
           <div className="text-xs text-slate-400 flex items-center gap-1.5">
             <Award className="w-3.5 h-3.5 text-cyan-400" />
-            Langkah Terbaik / Brilian
+            Terbaik / Hebat / Brilian
           </div>
           <div className="text-2xl font-extrabold font-mono text-accent mt-1">
-            {totalBestAndBrilliant}
+            {totalHighlights}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">Total blunder tercatat: {totalBlunders}</div>
         </div>
@@ -104,7 +107,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
           <div>
             <h2 className="text-base font-bold text-white">Riwayat Partai & Review Pasca-Pertandingan</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Buka kembali partai sebelumnya untuk membedah blunder dan mencoba garis terbaik Stockfish.
+              Buka kembali partai sebelumnya untuk membedah blunder, peluang terlewat, dan garis terbaik Stockfish.
             </p>
           </div>
         </div>
@@ -115,7 +118,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
             <button
               type="button"
               onClick={onGoToPlay}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+              className="px-4 py-2 rounded-xl btn-accent text-sm font-semibold"
             >
               Mulai Bermain Melawan Stockfish
             </button>
@@ -161,10 +164,13 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
 
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="flex items-center gap-2 text-xs font-mono bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5">
-                      <span className="text-emerald-400 font-bold">{game.playerAccuracy}%</span>
+                      <span className="text-accent font-bold">{game.playerAccuracy}%</span>
                       <span className="text-slate-600">|</span>
                       <span className="text-rose-400" title="Blunder">
                         ?? {game.counts.blunder ?? 0}
+                      </span>
+                      <span className="text-rose-300" title="Peluang Terlewat (Miss)">
+                        ✕ {game.counts.miss ?? 0}
                       </span>
                       <span className="text-orange-400" title="Kesalahan">
                         ? {game.counts.mistake ?? 0}
@@ -184,7 +190,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteGame(game.id)}
+                      onClick={() => setPendingDelete(game)}
                       className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/20 text-slate-400 hover:text-rose-400 transition-colors"
                       title="Hapus riwayat"
                     >
@@ -197,6 +203,27 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Confirmation dialog before deleting saved game (#13) */}
+      <ConfirmModal
+        open={Boolean(pendingDelete)}
+        tone="danger"
+        title="Hapus Riwayat Partai?"
+        message={
+          pendingDelete
+            ? `Catatan partai melawan Stockfish ${pendingDelete.difficultyName} (${pendingDelete.openingName}, akurasi ${pendingDelete.playerAccuracy}%) akan dihapus permanen dari penyimpanan browser ini.`
+            : ''
+        }
+        confirmLabel="Ya, Hapus Permanen"
+        cancelLabel="Batal"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) {
+            onDeleteGame(pendingDelete.id);
+          }
+          setPendingDelete(null);
+        }}
+      />
     </div>
   );
 };

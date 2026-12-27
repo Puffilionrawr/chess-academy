@@ -404,7 +404,9 @@ export function buildDeterministicCoachText(params: {
   }
 
   if (classification === 'brilliant') {
-    parts.push(`Langkah brilian ${san}! Kamu menemukan langkah pengorbanan terbaik yang menjaga atau meningkatkan keunggulan posisi (${scoreBeforeStr} -> ${scoreAfterStr}).`);
+    parts.push(`Langkah brilian ${san}! Kamu menemukan pengorbanan terbaik yang menjaga atau meningkatkan keunggulan posisi (${scoreBeforeStr} -> ${scoreAfterStr}).`);
+  } else if (classification === 'great') {
+    parts.push(`Langkah hebat (${san})! Ini adalah satu-satunya langkah kritis yang mempertahankan atau memenangkan posisi (${scoreBeforeStr} -> ${scoreAfterStr}).`);
   } else if (classification === 'best' || classification === 'excellent') {
     parts.push(`${meta.label} (${san}). Evaluasi tetap terjaga di ${scoreAfterStr}.`);
     if (facts.isCastling) {
@@ -420,6 +422,14 @@ export function buildDeterministicCoachText(params: {
     parts.push(`${san} adalah langkah yang cukup solid (${scoreBeforeStr} -> ${scoreAfterStr}).`);
     if (bestMoveSan && bestMoveSan !== san) {
       parts.push(`Alternatif sedikit lebih tajam menurut Stockfish adalah ${bestMoveSan}.`);
+    }
+  } else if (classification === 'miss') {
+    parts.push(`Peluang terlewat (${san}): kamu memiliki kesempatan menang besar di ${scoreBeforeStr}, tetapi langkah ini membuat keunggulan menyusut ke ${scoreAfterStr} meski posisi belum kalah.`);
+    if (facts.missedMate && bestMoveSan) {
+      parts.push(`Ada peluang skakmat paksa yang dimulai dengan ${bestMoveSan}.`);
+    } else if (bestMoveSan && bestMoveSan !== san) {
+      const lineSuffix = bestLineSan.length > 1 ? ` (kelanjutan: ${bestLineSan.slice(0, 4).join(' ')})` : '';
+      parts.push(`Seharusnya hukum lawan dengan ${bestMoveSan}${lineSuffix}.`);
     }
   } else {
     // Inaccuracy, Mistake, or Blunder

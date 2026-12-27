@@ -4,11 +4,13 @@ export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type MoveClassification =
   | 'book'
   | 'brilliant'
+  | 'great'
   | 'best'
   | 'excellent'
   | 'good'
   | 'inaccuracy'
   | 'mistake'
+  | 'miss'
   | 'blunder';
 
 export interface EngineScore {

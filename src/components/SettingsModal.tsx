@@ -15,6 +15,7 @@ import {
 import type { AppSettings, EngineVariant, GeminiModelId, GeminiUsageStats } from '../types/chess';
 import { testGeminiConnection } from '../services/geminiCoach';
 import { USAGE_UPDATED_EVENT, loadGeminiUsage, resetGeminiUsage } from '../utils/storage';
+import { ConfirmModal } from './ConfirmModal';
 
 interface SettingsModalProps {
   open: boolean;
@@ -76,6 +77,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [usage, setUsage] = useState<GeminiUsageStats>(() => loadGeminiUsage());
+  const [confirmResetUsageOpen, setConfirmResetUsageOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -239,8 +241,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setUsage(resetGeminiUsage())}
-                  className="text-[11px] font-semibold text-slate-400 hover:text-rose-300 inline-flex items-center gap-1 transition-colors"
+                  onClick={() => setConfirmResetUsageOpen(true)}
+                  disabled={usage.totalRequests === 0}
+                  className="text-[11px] font-semibold text-slate-400 hover:text-rose-300 disabled:opacity-35 inline-flex items-center gap-1 transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" />
                   Reset
@@ -425,6 +428,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
       </div>
+
+      <ConfirmModal
+        open={confirmResetUsageOpen}
+        tone="warning"
+        title="Reset Statistik Token Lokal?"
+        message="Penghitung request dan token lokal di browser ini akan dikembalikan ke nol. Ini tidak memengaruhi kuota atau riwayat resmi di akun Google AI Studio kamu."
+        confirmLabel="Ya, Reset Statistik"
+        cancelLabel="Batal"
+        onCancel={() => setConfirmResetUsageOpen(false)}
+        onConfirm={() => {
+          setUsage(resetGeminiUsage());
+          setConfirmResetUsageOpen(false);
+        }}
+      />
     </div>
   );
 };

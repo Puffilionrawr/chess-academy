@@ -190,8 +190,10 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
           const isNotable =
             rec.isPlayerMove &&
             (rec.classification === 'blunder' ||
+              rec.classification === 'miss' ||
               rec.classification === 'mistake' ||
               rec.classification === 'inaccuracy' ||
+              rec.classification === 'great' ||
               rec.classification === 'brilliant');
 
           if (!isNotable || isSelected) return null;
