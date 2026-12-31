@@ -10,7 +10,8 @@
     "verify:curriculum": "tsx scripts/verify-curriculum.ts",
     "verify:fide": "tsx scripts/verify-fide.ts",
     "verify:classifier": "tsx scripts/verify-classifier.ts",
-    "verify:scouting": "tsx scripts/verify-scouting.ts"
+    "verify:scouting": "tsx scripts/verify-scouting.ts",
+    "build:eco-book": "tsx scripts/build-eco-book.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

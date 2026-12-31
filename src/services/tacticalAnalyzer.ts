@@ -287,7 +287,7 @@ export function extractTacticalFacts(params: {
   const isPromotion = moveSan.includes('=');
 
   const gamePhase = detectGamePhase(afterChess, ply);
-  const opening = detectOpening(sanHistoryIncludingCurrent);
+  const opening = detectOpening(sanHistoryIncludingCurrent, fenAfter);
 
   const playerHangingPiecesAfter = findHangingPieces(afterChess, movingColor);
   const opponentHangingPiecesAfter = findHangingPieces(afterChess, opponent);

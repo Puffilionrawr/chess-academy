@@ -1,3 +1,5 @@
+import ecoBookRaw from './ecoBookData.json';
+
 export interface OpeningEntry {
   eco: string;
   name: string;
@@ -437,27 +439,248 @@ export const OPENING_BOOK: OpeningEntry[] = [
 ];
 
 /**
- * Matches the longest known opening prefix from a list of SAN moves.
+ * Deterministic 64-bit FNV-1a hash of the first 4 FEN fields (placement, turn, castling, ep).
+ * Matches scripts/build-eco-book.ts so transposition lookup runs in O(1) without replaying games.
  */
-export function detectOpening(sanHistory: string[]): { entry: OpeningEntry; matchedPly: number } | null {
-  if (sanHistory.length === 0) return null;
+export function hashNormalizedFen(fullFen: string): string {
+  const norm = fullFen.split(' ').slice(0, 4).join(' ');
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < norm.length; i++) {
+    hash ^= BigInt(norm.charCodeAt(i));
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(36);
+}
 
-  let bestMatch: { entry: OpeningEntry; matchedPly: number } | null = null;
+const FAMILY_TRANSLATIONS_ID: Array<[RegExp, string]> = [
+  [/^Sicilian Defense/i, 'Pertahanan Sisilia'],
+  [/^French Defense/i, 'Pertahanan Prancis'],
+  [/^Caro-Kann Defense/i, 'Pertahanan Caro-Kann'],
+  [/^Scandinavian Defense/i, 'Pertahanan Skandinavia'],
+  [/^Ruy Lopez/i, 'Pembukaan Spanyol (Ruy Lopez)'],
+  [/^Italian Game/i, 'Pembukaan Italia'],
+  [/^Queen's Gambit Declined/i, 'Gambit Menteri Ditolak (QGD)'],
+  [/^Queen's Gambit Accepted/i, 'Gambit Menteri Diterima (QGA)'],
+  [/^Queen's Gambit/i, 'Gambit Menteri'],
+  [/^King's Gambit/i, 'Gambit Raja'],
+  [/^King's Indian Defense/i, 'Pertahanan India Raja (KID)'],
+  [/^Queen's Indian Defense/i, 'Pertahanan India Menteri'],
+  [/^Nimzo-Indian Defense/i, 'Pertahanan Nimzo-India'],
+  [/^Grünfeld Defense/i, 'Pertahanan Grünfeld'],
+  [/^Slav Defense/i, 'Pertahanan Slavia'],
+  [/^Semi-Slav Defense/i, 'Pertahanan Semi-Slavia'],
+  [/^London System/i, 'Sistem London'],
+  [/^Scotch Game/i, 'Permainan Skotlandia'],
+  [/^Petrov's Defense/i, 'Pertahanan Petrov'],
+  [/^Philidor Defense/i, 'Pertahanan Philidor'],
+  [/^Vienna Game/i, 'Permainan Wina'],
+  [/^Four Knights Game/i, 'Permainan Empat Kuda'],
+  [/^English Opening/i, 'Pembukaan Inggris'],
+  [/^Réti Opening/i, 'Pembukaan Réti'],
+  [/^Dutch Defense/i, 'Pertahanan Belanda'],
+  [/^Benoni Defense/i, 'Pertahanan Benoni'],
+  [/^Catalan Opening/i, 'Pembukaan Catalan'],
+  [/^Alekhine Defense/i, 'Pertahanan Alekhine'],
+  [/^Pirc Defense/i, 'Pertahanan Pirc'],
+  [/^Modern Defense/i, 'Pertahanan Modern'],
+  [/^Indian Defense/i, 'Pertahanan India'],
+  [/^Queen's Pawn Game/i, 'Pembukaan Pion Menteri'],
+  [/^King's Pawn Game/i, 'Pembukaan Pion Raja'],
+  [/^Bishop's Opening/i, 'Pembukaan Gajah'],
+];
 
-  for (const entry of OPENING_BOOK) {
-    const bookMoves = entry.moves.split(' ');
-    if (bookMoves.length > sanHistory.length) continue;
+function translateOpeningNameToId(englishName: string): string {
+  for (const [pattern, labelId] of FAMILY_TRANSLATIONS_ID) {
+    if (pattern.test(englishName)) {
+      return englishName.replace(pattern, labelId);
+    }
+  }
+  return englishName;
+}
 
-    let matches = true;
-    for (let i = 0; i < bookMoves.length; i++) {
-      if (sanHistory[i] !== bookMoves[i]) {
-        matches = false;
-        break;
-      }
+function defaultIdeaForEco(eco: string, name: string): string {
+  const vol = eco[0]?.toUpperCase();
+  if (vol === 'A') {
+    return `Jalur teori pembukaan sayap / tidak reguler (${eco}: ${name}). Fokus pada pengembangan harmonis dan kendali pusat tidak langsung.`;
+  }
+  if (vol === 'B') {
+    return `Jalur teori semi-terbuka melawan 1.e4 (${eco}: ${name}). Ciptakan ketidakseimbangan struktur dan serangan balik aktif di pusat.`;
+  }
+  if (vol === 'C') {
+    return `Jalur teori permainan terbuka / Prancis (${eco}: ${name}). Utamakan tempo pengembangan cepat, kontrol pusat, dan keamanan raja.`;
+  }
+  if (vol === 'D') {
+    return `Jalur teori permainan tertutup 1.d4 d5 / Grünfeld (${eco}: ${name}). Perhatikan struktur pion pusat dan aktivitas perwira ringan.`;
+  }
+  if (vol === 'E') {
+    return `Jalur teori Pertahanan India / Catalan (${eco}: ${name}). Seimbangkan kontrol petak pusat dengan rencana jangka panjang di sayap.`;
+  }
+  return `Jalur pembukaan teori standar ECO (${eco}: ${name}).`;
+}
+
+interface TrieNode {
+  children: Map<string, TrieNode>;
+  entry?: OpeningEntry;
+  /** Number of distinct ECO lines passing through this node (popularity proxy for offline Explorer) */
+  subtreeCount: number;
+}
+
+interface EcoBookIndex {
+  root: TrieNode;
+  allEntries: OpeningEntry[];
+  positionHashes: Set<string>;
+  terminalFenMap: Map<string, OpeningEntry>;
+  curatedByMoves: Map<string, OpeningEntry>;
+}
+
+let cachedIndex: EcoBookIndex | null = null;
+
+function createTrieNode(): TrieNode {
+  return { children: new Map(), subtreeCount: 0 };
+}
+
+function insertIntoTrie(root: TrieNode, entry: OpeningEntry, preferOverwrite: boolean): void {
+  const tokens = entry.moves.split(' ');
+  let node = root;
+  node.subtreeCount += 1;
+  for (const token of tokens) {
+    let child = node.children.get(token);
+    if (!child) {
+      child = createTrieNode();
+      node.children.set(token, child);
+    }
+    child.subtreeCount += 1;
+    node = child;
+  }
+  if (!node.entry || preferOverwrite) {
+    node.entry = entry;
+  }
+}
+
+function findCuratedAncestorIdea(
+  root: TrieNode,
+  tokens: string[],
+  curatedByMoves: Map<string, OpeningEntry>
+): string | null {
+  let prefix = '';
+  let bestIdea: string | null = null;
+  for (let i = 0; i < tokens.length; i++) {
+    prefix = i === 0 ? tokens[i] : `${prefix} ${tokens[i]}`;
+    const hit = curatedByMoves.get(prefix);
+    if (hit) {
+      bestIdea = hit.idea;
+    }
+  }
+  void root;
+  return bestIdea;
+}
+
+function getEcoIndex(): EcoBookIndex {
+  if (cachedIndex) return cachedIndex;
+
+  const root = createTrieNode();
+  const curatedByMoves = new Map<string, OpeningEntry>();
+  for (const c of OPENING_BOOK) {
+    curatedByMoves.set(c.moves, c);
+  }
+
+  const rawLines = ecoBookRaw.entriesTsv.split('\n');
+  const allEntries: OpeningEntry[] = [];
+
+  for (const line of rawLines) {
+    if (!line) continue;
+    const [eco, name, moves] = line.split('\t');
+    if (!eco || !name || !moves) continue;
+
+    const curatedExact = curatedByMoves.get(moves);
+    let entry: OpeningEntry;
+    if (curatedExact) {
+      entry = curatedExact;
+    } else {
+      const tokens = moves.split(' ');
+      const ancestorIdea = findCuratedAncestorIdea(root, tokens, curatedByMoves);
+      entry = {
+        eco,
+        name,
+        indonesianName: translateOpeningNameToId(name),
+        moves,
+        idea: ancestorIdea ?? defaultIdeaForEco(eco, name),
+      };
     }
 
-    if (matches && (!bestMatch || bookMoves.length > bestMatch.matchedPly)) {
-      bestMatch = { entry, matchedPly: bookMoves.length };
+    allEntries.push(entry);
+    insertIntoTrie(root, entry, false);
+  }
+
+  // Ensure every curated Indonesian entry is always present & takes priority on exact move match
+  for (const curated of OPENING_BOOK) {
+    insertIntoTrie(root, curated, true);
+  }
+
+  const positionHashes = new Set<string>();
+  const terminalFenMap = new Map<string, OpeningEntry>();
+
+  if (ecoBookRaw.terminalMapStr) {
+    const pairs = ecoBookRaw.terminalMapStr.split('|');
+    for (const pair of pairs) {
+      const sep = pair.indexOf(':');
+      if (sep === -1) continue;
+      const hash = pair.slice(0, sep);
+      const idx = parseInt(pair.slice(sep + 1), 10);
+      positionHashes.add(hash);
+      const entry = allEntries[idx];
+      if (entry) {
+        terminalFenMap.set(hash, entry);
+      }
+    }
+  }
+
+  if (ecoBookRaw.extraHashesStr) {
+    const extras = ecoBookRaw.extraHashesStr.split('|');
+    for (const hash of extras) {
+      if (hash) positionHashes.add(hash);
+    }
+  }
+
+  cachedIndex = {
+    root,
+    allEntries,
+    positionHashes,
+    terminalFenMap,
+    curatedByMoves,
+  };
+  return cachedIndex;
+}
+
+/**
+ * Matches the longest known opening prefix across all 3,865+ ECO lines (O(ply) via SAN Trie),
+ * plus O(1) transposition lookup via normalized FEN when `currentFen` is provided.
+ */
+export function detectOpening(
+  sanHistory: string[],
+  currentFen?: string
+): { entry: OpeningEntry; matchedPly: number } | null {
+  if (sanHistory.length === 0) return null;
+
+  const idx = getEcoIndex();
+  let node: TrieNode | undefined = idx.root;
+  let bestMatch: { entry: OpeningEntry; matchedPly: number } | null = null;
+
+  for (let i = 0; i < sanHistory.length; i++) {
+    node = node.children.get(sanHistory[i]);
+    if (!node) break;
+    if (node.entry) {
+      bestMatch = { entry: node.entry, matchedPly: i + 1 };
+    }
+  }
+
+  // Transposition check: if current position matches a deeper named ECO position via another move order
+  if (currentFen && sanHistory.length <= 26) {
+    const fenEntry = idx.terminalFenMap.get(hashNormalizedFen(currentFen));
+    if (fenEntry && (!bestMatch || sanHistory.length >= bestMatch.matchedPly)) {
+      return { entry: fenEntry, matchedPly: sanHistory.length };
     }
   }
 
@@ -465,13 +688,64 @@ export function detectOpening(sanHistory: string[]): { entry: OpeningEntry; matc
 }
 
 /**
- * Checks if the exact ply (1-indexed) is still strictly inside a known opening book line.
+ * Checks whether the current move is still inside established opening theory across
+ * all 3,865+ ECO lines (A00-E99) — supporting both exact move orders AND transpositions!
  */
-export function isMoveInOpeningBook(sanHistory: string[]): boolean {
+export function isMoveInOpeningBook(sanHistory: string[], currentFen?: string): boolean {
   if (sanHistory.length === 0) return false;
-  const joined = sanHistory.join(' ');
-  return OPENING_BOOK.some((entry) => {
-    const bookMoves = entry.moves;
-    return bookMoves === joined || bookMoves.startsWith(joined + ' ');
-  });
+  const idx = getEcoIndex();
+
+  // 1. Exact move-order prefix check in SAN Trie (O(ply))
+  let node: TrieNode | undefined = idx.root;
+  let exactPrefixHit = true;
+  for (let i = 0; i < sanHistory.length; i++) {
+    node = node.children.get(sanHistory[i]);
+    if (!node) {
+      exactPrefixHit = false;
+      break;
+    }
+  }
+  if (exactPrefixHit) return true;
+
+  // 2. Transposition check via normalized 4-field FEN hash (O(1))
+  if (currentFen && sanHistory.length <= 24) {
+    return idx.positionHashes.has(hashNormalizedFen(currentFen));
+  }
+
+  return false;
+}
+
+/**
+ * Returns known theoretical continuations from the current move sequence using the 3,865-line Trie,
+ * ranked by the number of ECO variations branching from each move.
+ */
+export function getOfflineBookContinuations(
+  sanHistory: string[]
+): Array<{ san: string; weight: number }> {
+  const idx = getEcoIndex();
+  let node: TrieNode | undefined = idx.root;
+  for (const san of sanHistory) {
+    node = node.children.get(san);
+    if (!node) return [];
+  }
+
+  const results: Array<{ san: string; weight: number }> = [];
+  for (const [san, child] of node.children.entries()) {
+    results.push({ san, weight: child.subtreeCount });
+  }
+  results.sort((a, b) => b.weight - a.weight);
+  return results;
+}
+
+export function getOpeningBookStats(): {
+  totalLines: number;
+  curatedIndonesianLines: number;
+  uniquePositions: number;
+} {
+  const idx = getEcoIndex();
+  return {
+    totalLines: idx.allEntries.length,
+    curatedIndonesianLines: OPENING_BOOK.length,
+    uniquePositions: idx.positionHashes.size,
+  };
 }

@@ -1,5 +1,5 @@
 import { Chess } from 'chess.js';
-import { OPENING_BOOK } from '../data/openings';
+import { detectOpening, getOfflineBookContinuations } from '../data/openings';
 
 export type ExplorerDatabase = 'masters' | 'lichess';
 
@@ -40,32 +40,15 @@ interface RawLichessExplorerPayload {
 const explorerCache = new Map<string, ExplorerResponse>();
 
 /**
- * Offline fallback built from our local 59-opening book so the Explorer still
+ * Offline fallback built from our 3,865-line ECO opening trie so the Explorer still
  * displays standard continuations even without internet connectivity.
  */
 function buildOfflineFallback(fen: string, sanHistory: string[]): ExplorerResponse {
-  const nextMoveCounts = new Map<string, number>();
-
-  for (const entry of OPENING_BOOK) {
-    const tokens = entry.moves.split(' ');
-    if (tokens.length <= sanHistory.length) continue;
-
-    let matches = true;
-    for (let i = 0; i < sanHistory.length; i++) {
-      if (tokens[i] !== sanHistory[i]) {
-        matches = false;
-        break;
-      }
-    }
-    if (!matches) continue;
-
-    const nextSan = tokens[sanHistory.length];
-    nextMoveCounts.set(nextSan, (nextMoveCounts.get(nextSan) ?? 0) + 1);
-  }
+  const continuations = getOfflineBookContinuations(sanHistory).slice(0, 12);
+  const detected = detectOpening(sanHistory, fen);
 
   const moves: ExplorerMoveStat[] = [];
-  const chess = new Chess(fen);
-  for (const [san, weight] of nextMoveCounts.entries()) {
+  for (const { san, weight } of continuations) {
     try {
       const temp = new Chess(fen);
       const res = temp.move(san);
@@ -84,16 +67,12 @@ function buildOfflineFallback(fen: string, sanHistory: string[]): ExplorerRespon
     }
   }
 
-  // Ensure legal board check used
-  void chess;
-  moves.sort((a, b) => b.total - a.total);
-
   return {
     source: 'offline-book',
     white: 40,
     draws: 30,
     black: 30,
-    opening: null,
+    opening: detected ? { eco: detected.entry.eco, name: detected.entry.indonesianName } : null,
     moves,
   };
 }

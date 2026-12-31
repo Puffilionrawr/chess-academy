@@ -298,8 +298,8 @@ export function App() {
   );
 
   const detectedOpening = useMemo(
-    () => detectOpening(sanHistoryUpToView),
-    [sanHistoryUpToView]
+    () => detectOpening(sanHistoryUpToView, displayedFen),
+    [sanHistoryUpToView, displayedFen]
   );
 
   const selectedCoachMove = useMemo(() => {
@@ -504,7 +504,7 @@ export function App() {
           continuationSan: [],
           winProbLoss: 0,
           cpLoss: 0,
-          classification: isMoveInOpeningBook(sanHistory) ? 'book' : 'good',
+          classification: isMoveInOpeningBook(sanHistory, fenAfterBot) ? 'book' : 'good',
           facts,
           deterministicCoach: `Stockfish (${activeDiff.name}) merespons dengan ${botMove.san}.`,
         };
@@ -805,7 +805,7 @@ export function App() {
         continuationSan: [],
         winProbLoss: 0,
         cpLoss: 0,
-        classification: isMoveInOpeningBook(sanHistory) ? 'book' : 'good',
+        classification: isMoveInOpeningBook(sanHistory, fenAfter) ? 'book' : 'good',
         facts: provisionalFacts,
         deterministicCoach: 'Stockfish sedang menghitung akurasi langkah ini...',
       };
@@ -891,7 +891,7 @@ export function App() {
                 )
               : 0;
 
-          const inBook = isMoveInOpeningBook(sanHistory);
+          const inBook = isMoveInOpeningBook(sanHistory, fenAfter);
           const facts = extractTacticalFacts({
             fenBefore,
             fenAfter,

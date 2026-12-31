@@ -22,7 +22,8 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terst
    - Fakta papan diekstrak deterministik (`chess.js` + Stockfish) sebelum dikirim ke **Google Gemini API** (`@google/genai` Interactions API) agar bebas halusinasi taktis.
    - Pelacak lokal pemakaian token API (`interaction.usage`) di Pengaturan.
 
-4. **Analisis Mandiri & Opening Explorer (`src/components/OpeningExplorerView.tsx`)**
+4. **Analisis Mandiri, Buku Teori ECO 3.911 Jalur & Opening Explorer (`src/data/openings.ts`, `src/components/OpeningExplorerView.tsx`)**
+   - Buku pembukaan lokal berbasis dataset publik **CC0 `lichess-org/chess-openings`** berisi **3.911 jalur ECO (A00–E99 + jalur utama klub/master)** dan **8.125 hash posisi unik** (mendukung deteksi **transposisi FEN** dalam $O(1)$) sehingga klasifikasi *Langkah Teori (Book)* di mode Bermain, Explorer, maupun Review Partai jauh lebih mendekati standar Chess.com.
    - Mainkan bidak Putih maupun Hitam sendiri di papan dengan **EvalBar**, auto-evaluasi Stockfish MultiPV 3, **Akurasi Putih & Akurasi Hitam**, grafik keunggulan *drag scrubbing*, import **FEN**, dan database **Opening Explorer Lichess** (`Master` & `Klub 1600–2500`).
 
 5. **Scouting Akun Chess.com + Review Partai Dual-Player + Ekspor PDF/Markdown (`src/components/ScoutingView.tsx`, `src/components/GameReviewView.tsx`)**

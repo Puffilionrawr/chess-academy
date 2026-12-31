@@ -361,7 +361,9 @@ export function classifyMove(input: ClassifyMoveInput): MoveClassification {
     legalMoveCount = 20,
   } = input;
 
-  if (inBook && winProbLoss <= 3.0) {
+  // Established ECO opening theory (allows sharp gambits/sidelines up to 6.5% EP loss,
+  // while still flagging genuine opening blunders like 2...f6?? Damiano or 5...Nxd5?? Fried Liver)
+  if (inBook && winProbLoss <= 6.5) {
     return 'book';
   }
 

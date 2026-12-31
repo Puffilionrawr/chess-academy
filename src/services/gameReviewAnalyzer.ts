@@ -177,7 +177,7 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
       continuationSan: [],
       winProbLoss: 0,
       cpLoss: 0,
-      classification: isMoveInOpeningBook(step.sanHistory) ? 'book' : 'good',
+      classification: isMoveInOpeningBook(step.sanHistory, step.fenAfter) ? 'book' : 'good',
       facts,
       deterministicCoach: 'Menunggu evaluasi Stockfish untuk langkah ini...',
     });
@@ -229,7 +229,7 @@ export function buildReviewedMoveRecord(params: {
         )
       : 0;
 
-  const inBook = isMoveInOpeningBook(step.sanHistory);
+  const inBook = isMoveInOpeningBook(step.sanHistory, step.fenAfter);
   const facts = extractTacticalFacts({
     fenBefore: step.fenBefore,
     fenAfter: step.fenAfter,

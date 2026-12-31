@@ -12,6 +12,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('src/data/ecoBookData.json')) return 'data-eco-book';
           if (id.includes('node_modules/@google/genai')) return 'vendor-genai';
           if (id.includes('node_modules/chess.js')) return 'vendor-chess';
           if (id.includes('node_modules/lucide-react')) return 'vendor-icons';

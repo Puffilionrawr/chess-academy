@@ -114,8 +114,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const sanHistoryToView = useMemo(() => moves.slice(0, viewPly).map((m) => m.san), [moves, viewPly]);
   const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
   const localOpening = useMemo(
-    () => (rootFen === DEFAULT_START_FEN ? detectOpening(sanHistoryToView) : null),
-    [rootFen, sanHistoryToView]
+    () => (rootFen === DEFAULT_START_FEN ? detectOpening(sanHistoryToView, currentFen) : null),
+    [rootFen, sanHistoryToView, currentFen]
   );
 
   // Full FIDE status for self-play board
@@ -236,7 +236,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         cachedBefore?.score ??
         (baseMoves.length > 0 ? baseMoves[baseMoves.length - 1].evalAfter : { cp: 20, mate: null });
 
-      const inBook = rootFen === DEFAULT_START_FEN && isMoveInOpeningBook(sanHistory);
+      const inBook = rootFen === DEFAULT_START_FEN && isMoveInOpeningBook(sanHistory, fenAfter);
 
       const provisionalFacts = extractTacticalFacts({
         fenBefore,

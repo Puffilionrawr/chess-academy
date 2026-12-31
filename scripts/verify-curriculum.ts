@@ -1,6 +1,12 @@
 import { Chess } from 'chess.js';
 import { ACADEMY_LESSONS } from '../src/data/curriculum.ts';
-import { OPENING_BOOK } from '../src/data/openings.ts';
+import {
+  OPENING_BOOK,
+  detectOpening,
+  getOfflineBookContinuations,
+  getOpeningBookStats,
+  isMoveInOpeningBook,
+} from '../src/data/openings.ts';
 
 let errors = 0;
 let totalDrills = 0;
@@ -25,7 +31,55 @@ for (const entry of OPENING_BOOK) {
     }
   }
 }
-console.log(`Verified ${OPENING_BOOK.length} opening book entries.`);
+console.log(`Verified ${OPENING_BOOK.length} curated Indonesian opening entries.`);
+
+// Verify full 3,865-line ECO database, Trie lookup, and FEN transposition detection
+const ecoStats = getOpeningBookStats();
+console.log(
+  `Loaded full ECO opening book: ${ecoStats.totalLines} ECO lines, ${ecoStats.uniquePositions} unique positions.`
+);
+if (ecoStats.totalLines < 3500 || ecoStats.uniquePositions < 7000) {
+  console.error('[ECO BOOK FAIL] Expected >= 3500 ECO lines and >= 7000 unique positions.');
+  errors++;
+}
+
+const bookSpotChecks: Array<{ label: string; moves: string[]; expectEcoPrefix: string }> = [
+  { label: 'Ruy Lopez Old Steinitz', moves: ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'd6'], expectEcoPrefix: 'C62' },
+  { label: 'Ruy Lopez Bird Defense', moves: ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'Nd4'], expectEcoPrefix: 'C61' },
+  { label: 'Scandinavian Mieses-Kotroc', moves: ['e4', 'd5', 'exd5', 'Qxd5', 'Nc3', 'Qa5'], expectEcoPrefix: 'B01' },
+  { label: 'Sicilian Bowdler Attack', moves: ['e4', 'c5', 'Bc4'], expectEcoPrefix: 'B20' },
+  { label: 'Petrov Classical', moves: ['e4', 'e5', 'Nf3', 'Nf6', 'Nxe5', 'd6', 'Nf3', 'Nxe4', 'd4', 'd5'], expectEcoPrefix: 'C42' },
+  { label: 'Philidor Exchange', moves: ['e4', 'e5', 'Nf3', 'd6', 'd4', 'exd4', 'Nxd4'], expectEcoPrefix: 'C41' },
+  { label: 'Jobava London', moves: ['d4', 'd5', 'Nc3', 'Nf6', 'Bf4'], expectEcoPrefix: 'D01' },
+  { label: 'London Transposition (1.d4 Nf6 2.Bf4 d5 3.e3 e6)', moves: ['d4', 'Nf6', 'Bf4', 'd5', 'e3', 'e6'], expectEcoPrefix: '' },
+  { label: 'Sicilian Najdorf Deep Line', moves: ['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4', 'Nxd4', 'Nf6', 'Nc3', 'a6', 'Be2', 'e5'], expectEcoPrefix: 'B9' },
+];
+
+for (const check of bookSpotChecks) {
+  const c = new Chess();
+  for (const san of check.moves) {
+    c.move(san);
+  }
+  const fen = c.fen();
+  const inBook = isMoveInOpeningBook(check.moves, fen);
+  const det = detectOpening(check.moves, fen);
+  if (!inBook || !det || !det.entry.eco.startsWith(check.expectEcoPrefix)) {
+    console.error(
+      `[ECO CHECK FAIL] ${check.label}: inBook=${inBook}, detected=${det ? `${det.entry.eco} ${det.entry.name}` : 'null'}`
+    );
+    errors++;
+  } else {
+    console.log(`[ECO PASS] ${check.label} -> ${det.entry.eco} ${det.entry.indonesianName}`);
+  }
+}
+
+const e4Cont = getOfflineBookContinuations(['e4']);
+if (e4Cont.length < 10) {
+  console.error(`[ECO FAIL] Expected rich offline continuations after 1.e4, got ${e4Cont.length}`);
+  errors++;
+} else {
+  console.log(`[ECO PASS] Offline Trie after 1.e4 returns ${e4Cont.length} responses (top: ${e4Cont.slice(0, 4).map((x) => x.san).join(', ')})`);
+}
 
 console.log('\n=== Verifying Academy Lessons & Drills ===');
 for (const lesson of ACADEMY_LESSONS) {
