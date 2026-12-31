@@ -25,8 +25,9 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terst
 4. **Analisis Mandiri & Opening Explorer (`src/components/OpeningExplorerView.tsx`)**
    - Mainkan bidak Putih maupun Hitam sendiri di papan dengan **EvalBar**, auto-evaluasi Stockfish MultiPV 3, **Akurasi Putih & Akurasi Hitam**, grafik keunggulan *drag scrubbing*, import **FEN**, dan database **Opening Explorer Lichess** (`Master` & `Klub 1600–2500`).
 
-5. **Scouting Akun Chess.com + Ekspor PDF/Markdown (`src/components/ScoutingView.tsx` + `src/services/chessComScouting.ts`)**
+5. **Scouting Akun Chess.com + Review Partai Dual-Player + Ekspor PDF/Markdown (`src/components/ScoutingView.tsx`, `src/components/GameReviewView.tsx`)**
    - Masukkan username atau tautan profil Chess.com (misal `https://www.chess.com/member/thegreattomo` atau `TheGreatTomo`) untuk menarik profil, liga, umur akun, rating sepanjang masa, tren 30 hari, opening favorit Putih/Hitam, dan daftar partai terbaru langsung dari PubAPI Chess.com (sequential fetch + cache lokal 15 menit).
+   - **Review Partai Mandiri (Putih & Hitam):** Klik **Review** pada partai mana pun di daftar 30 hari maupun grafik tren untuk membedah setiap langkah kedua pemain dengan **Stockfish WASM** (akurasi ganda Putih & Hitam, klasifikasi 10 tingkat, grafik keunggulan *drag scrubbing*, panah langkah terbaik, momen krusial, dan tanya jawab AI Gemini) langsung di dalam aplikasi tanpa membuka tab Chess.com.
    - Deteksi kelemahan deterministik (opening rentan, manajemen waktu, ketimpangan warna, panjang partai, streak/tilt, gap rating) plus **Scan Blunder Stockfish WASM** opsional pada sampel kekalahan terbaru.
    - Ringkasan & strategi persiapan disusun oleh **Gemini API** (dengan fallback deterministik saat offline/tanpa API key) serta mendukung ekspor laporan ke **Markdown (`.md`)** dan **PDF** (`@media print`).
 

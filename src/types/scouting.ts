@@ -61,7 +61,9 @@ export interface ScoutedGame {
   openingName: string;
   moveCount: number;
   playerAccuracy: number | null;
-  /** PGN retained for recent losses to support optional client-side Stockfish sampling */
+  /** Monthly archive URL used for on-demand PGN hydration when loaded from compact localStorage cache */
+  archiveUrl?: string;
+  /** PGN retained in memory or hydrated on demand for Stockfish review/scanning */
   pgn?: string;
 }
 
@@ -80,6 +82,7 @@ export interface OpeningStat {
 }
 
 export interface RatingPoint {
+  gameId: string;
   endTimeUnix: number;
   rating: number;
   outcome: GameOutcome;

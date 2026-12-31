@@ -15,6 +15,7 @@ import {
   Globe2,
   Info,
   Loader2,
+  PlayCircle,
   Printer,
   Radar,
   RefreshCw,
@@ -43,13 +44,17 @@ import type {
   ChessComTimeClass,
   GameOutcome,
   OpeningStat,
+  ScoutedGame,
   ScoutingReport,
   StockfishPhaseScanResult,
   WeaknessFinding,
 } from '../types/scouting';
+import type { BoardTheme } from './ChessBoard';
+import { GameReviewView } from './GameReviewView';
 import { RatingTrendChart } from './RatingTrendChart';
 
 interface ScoutingViewProps {
+  boardTheme: BoardTheme;
   geminiApiKey: string;
   geminiModel: GeminiModelId;
   engineReady: boolean;
@@ -266,6 +271,7 @@ const OpeningListCard: React.FC<{
 };
 
 export const ScoutingView: React.FC<ScoutingViewProps> = ({
+  boardTheme,
   geminiApiKey,
   geminiModel,
   engineReady,
@@ -280,6 +286,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<ScoutingReport | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [reviewingGame, setReviewingGame] = useState<ScoutedGame | null>(null);
 
   // Interactive dashboard filters
   const [selectedTrendMode, setSelectedTrendMode] = useState<ChessComTimeClass>('rapid');
@@ -381,6 +388,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       setAiAnalysis(null);
       setAiError(null);
       setAvatarFailed(false);
+      setReviewingGame(null);
 
       try {
         const fetched = await fetchChessComScoutingReport(targetInput, {
@@ -450,7 +458,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       setSfScan(result);
     } catch (err) {
       if (err instanceof Error && err.message === 'SCAN_ABORTED') {
-        setSfError('Scan Stockfish dibatalkan.');
+        setSfError(
+          sfScan
+            ? 'Scan ulang dibatalkan. Menampilkan hasil scan sebelumnya.'
+            : 'Scan Stockfish dibatalkan.'
+        );
       } else {
         setSfError(
           err instanceof Error ? err.message : 'Gagal menyelesaikan scan Stockfish.'
@@ -551,6 +563,39 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       label: 'Catatan Profil',
     },
   };
+
+  const handleOpenGameReview = useCallback((game: ScoutedGame) => {
+    sfAbortRef.current?.abort();
+    setSfScanning(false);
+    setReviewingGame(game);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleOpenGameReviewById = useCallback(
+    (gameId: string) => {
+      if (!report) return;
+      const found = report.last30Days.games.find((g) => g.id === gameId);
+      if (found) {
+        handleOpenGameReview(found);
+      }
+    },
+    [report, handleOpenGameReview]
+  );
+
+  if (report && reviewingGame) {
+    return (
+      <GameReviewView
+        game={reviewingGame}
+        scoutedDisplayUsername={report.profile.displayUsername}
+        boardTheme={boardTheme}
+        engineReady={engineReady}
+        geminiApiKey={geminiApiKey}
+        geminiModel={geminiModel}
+        onBack={() => setReviewingGame(null)}
+        onOpenSettings={onOpenSettings}
+      />
+    );
+  }
 
   return (
     <div className="space-y-5 print-report">
@@ -1113,7 +1158,12 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 </div>
 
                 {/* Rating Trend Chart */}
-                {activeTrend && <RatingTrendChart trend={activeTrend} />}
+                {activeTrend && (
+                  <RatingTrendChart
+                    trend={activeTrend}
+                    onReviewGame={handleOpenGameReviewById}
+                  />
+                )}
 
                 {/* Termination Breakdown + Streak/Matchup Summary */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1416,7 +1466,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     Daftar Game 30 Hari Terakhir ({filteredGames.length})
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Klik tautan untuk membuka notasi dan papan lengkap langsung di Chess.com.
+                    Klik Review untuk membedah setiap langkah Putih & Hitam dengan Stockfish WASM langsung di Karsa Catur.
                   </p>
                 </div>
 
@@ -1472,7 +1522,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                       <th className="px-3 py-2.5">Pembukaan</th>
                       <th className="px-3 py-2.5 text-right">Langkah</th>
                       <th className="px-3 py-2.5 text-right">Akurasi</th>
-                      <th className="px-4 py-2.5 text-right no-print">Link</th>
+                      <th className="px-4 py-2.5 text-right no-print">Review</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
@@ -1538,16 +1588,15 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                         <td className="px-3 py-2.5 text-right font-mono text-slate-300">
                           {g.playerAccuracy !== null ? `${g.playerAccuracy}%` : '-'}
                         </td>
-                        <td className="px-4 py-2.5 text-right no-print">
-                          <a
-                            href={g.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-accent hover:underline inline-flex items-center gap-1 font-semibold"
+                        <td className="px-4 py-2.5 text-right no-print whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenGameReview(g)}
+                            className="px-2.5 py-1 rounded-lg btn-accent text-[11px] font-bold inline-flex items-center gap-1"
                           >
-                            Buka
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            Review
+                          </button>
                         </td>
                       </tr>
                     ))}

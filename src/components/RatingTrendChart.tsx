@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { ExternalLink, TrendingDown, TrendingUp } from 'lucide-react';
+import { ExternalLink, PlayCircle, TrendingDown, TrendingUp } from 'lucide-react';
 import type { RatingPoint, TimeClass30DayTrend } from '../types/scouting';
 import { TIME_CLASS_LABELS } from '../services/chessComScouting';
 
 interface RatingTrendChartProps {
   trend: TimeClass30DayTrend;
+  onReviewGame?: (gameId: string) => void;
 }
 
 const OUTCOME_COLORS: Record<RatingPoint['outcome'], string> = {
@@ -36,7 +37,10 @@ function formatFullDateTime(unixSec: number): string {
   });
 }
 
-export const RatingTrendChart: React.FC<RatingTrendChartProps> = ({ trend }) => {
+export const RatingTrendChart: React.FC<RatingTrendChartProps> = ({
+  trend,
+  onReviewGame,
+}) => {
   const points = trend.points;
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
 
@@ -331,15 +335,26 @@ export const RatingTrendChart: React.FC<RatingTrendChartProps> = ({ trend }) => 
           </div>
           <div className="flex items-center gap-2 text-slate-400">
             <span className="font-mono">{formatFullDateTime(activeCoord.point.endTimeUnix)}</span>
-            <a
-              href={activeCoord.point.gameUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="no-print text-accent hover:underline inline-flex items-center gap-1 font-semibold"
-            >
-              Partai
-              <ExternalLink className="w-3 h-3" />
-            </a>
+            {onReviewGame ? (
+              <button
+                type="button"
+                onClick={() => onReviewGame(activeCoord.point.gameId)}
+                className="no-print px-2 py-0.5 rounded-lg btn-accent-soft border text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                <PlayCircle className="w-3 h-3" />
+                Review
+              </button>
+            ) : (
+              <a
+                href={activeCoord.point.gameUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="no-print text-accent hover:underline inline-flex items-center gap-1 font-semibold"
+              >
+                Partai
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
           </div>
         </div>
       )}

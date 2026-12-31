@@ -8,6 +8,11 @@ import {
   selectRelevantArchiveUrls,
   type RawChessComGame,
 } from '../src/services/chessComScouting.ts';
+import {
+  buildReviewedMoveRecord,
+  computeDualPlayerReviewStats,
+  parsePgnForReview,
+} from '../src/services/gameReviewAnalyzer.ts';
 
 function assert(condition: boolean, label: string) {
   if (!condition) {
@@ -212,4 +217,73 @@ assert(md.includes('Ruy Lopez Opening'), 'Markdown includes White opening');
 assert(md.includes('Sicilian Defense Open'), 'Markdown includes Black opening');
 assert(md.includes('Analisis uji coba.'), 'Markdown embeds AI analysis');
 
-console.log('\nAll scouting verification checks passed!');
+// 7. Dual-player PGN Game Review parser & stats
+const reviewPgn = `[Event "Live Chess"]
+[White "TheGreatTomo"]
+[Black "Opponent"]
+[Result "1-0"]
+
+1. e4 {[%clk 0:04:59]} 1... e5 {[%clk 0:04:58]} 2. Qh5 {[%clk 0:04:57]} 2... Nc6 {[%clk 0:04:55]} 3. Bc4 {[%clk 0:04:54]} 3... Nf6 {[%clk 0:04:52]} 4. Qxf7# 1-0`;
+const parsedReview = parsePgnForReview(reviewPgn);
+assert(parsedReview.steps.length === 7, `parsePgnForReview parses 7 plies (got ${parsedReview.steps.length})`);
+assert(parsedReview.steps[6].isCheckmate === true, 'parsePgnForReview detects checkmate on final ply');
+
+const evaluatedMoves = parsedReview.steps.map((step, idx) => {
+  // Simulate Black blundering mate on ply 6 (3...Nf6 allowing Qxf7#)
+  const isBlackBlunder = idx === 5;
+  const beforeScore = isBlackBlunder ? { cp: 15, mate: null } : { cp: 20, mate: null };
+  const afterScore =
+    step.isCheckmate
+      ? { cp: null, mate: 1 }
+      : isBlackBlunder
+      ? { cp: null, mate: 1 }
+      : { cp: 20, mate: null };
+  return buildReviewedMoveRecord({
+    step,
+    beforeAnalysis: {
+      fen: step.fenBefore,
+      depth: 10,
+      bestMoveUci: isBlackBlunder ? 'g7g6' : step.uci,
+      bestMoveSan: isBlackBlunder ? 'g6' : step.san,
+      score: beforeScore,
+      lines: [
+        {
+          multipv: 1,
+          depth: 10,
+          score: beforeScore,
+          pvUci: [isBlackBlunder ? 'g7g6' : step.uci],
+          pvSan: [isBlackBlunder ? 'g6' : step.san],
+        },
+      ],
+    },
+    afterAnalysis: {
+      fen: step.fenAfter,
+      depth: 10,
+      bestMoveUci: null,
+      bestMoveSan: null,
+      score: afterScore,
+      lines: [],
+    },
+  });
+});
+
+assert(
+  evaluatedMoves[5].color === 'b' && evaluatedMoves[5].classification === 'blunder',
+  `buildReviewedMoveRecord classifies Black mate blunder as blunder (got ${evaluatedMoves[5].classification})`
+);
+assert(
+  evaluatedMoves[6].color === 'w' && evaluatedMoves[6].classification === 'best',
+  `buildReviewedMoveRecord classifies checkmate delivery as best (got ${evaluatedMoves[6].classification})`
+);
+
+const dualStats = computeDualPlayerReviewStats(evaluatedMoves, evaluatedMoves.length);
+assert(
+  dualStats.whiteMoveCount === 4 && dualStats.blackMoveCount === 3,
+  `computeDualPlayerReviewStats separates 4 White & 3 Black moves`
+);
+assert(
+  dualStats.whiteAccuracy > dualStats.blackAccuracy && dualStats.blackCounts.blunder === 1,
+  `computeDualPlayerReviewStats reflects White (${dualStats.whiteAccuracy}%) > Black (${dualStats.blackAccuracy}%) with 1 Black blunder`
+);
+
+console.log('\nAll scouting & dual-player game review verification checks passed!');

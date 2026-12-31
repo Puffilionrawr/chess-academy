@@ -26,6 +26,8 @@ const WINDOW_DAYS = 30;
 const MAX_STORED_LOSS_PGNS = 10;
 
 const memoryCache = new Map<string, { expiresAt: number; report: ScoutingReport }>();
+/** Full in-memory PGN lookup keyed by game URL/id so every game is instantly reviewable without bloating localStorage */
+const pgnMemoryStore = new Map<string, string>();
 
 export const TIME_CLASS_LABELS: Record<ChessComTimeClass, string> = {
   rapid: 'Rapid',
@@ -95,6 +97,8 @@ export interface RawChessComGame {
   accuracies?: { white?: number; black?: number };
   white?: { username?: string; rating?: number; result?: string };
   black?: { username?: string; rating?: number; result?: string };
+  /** Internal tag attached during archive fetch so cached games can re-hydrate PGN on demand */
+  _archiveUrl?: string;
 }
 
 export type ParseUsernameResult =
@@ -499,6 +503,13 @@ export function buildScoutingReport(params: {
         ? round1(g.accuracies.black)
         : null;
 
+    if (g.pgn) {
+      pgnMemoryStore.set(dedupeKey, g.pgn);
+      if (g.url) {
+        pgnMemoryStore.set(g.url, g.pgn);
+      }
+    }
+
     normalizedGames.push({
       id: dedupeKey,
       url: g.url || profileUrl,
@@ -519,6 +530,7 @@ export function buildScoutingReport(params: {
       openingName: opening.name,
       moveCount,
       playerAccuracy,
+      archiveUrl: g._archiveUrl,
       pgn: g.pgn,
     });
   }
@@ -707,6 +719,7 @@ export function buildScoutingReport(params: {
 
     const ratedOrValid = list.filter((x) => x.playerRating > 0);
     const points: RatingPoint[] = ratedOrValid.map((g) => ({
+      gameId: g.id,
       endTimeUnix: g.endTimeUnix,
       rating: g.playerRating,
       outcome: g.outcome,
@@ -776,18 +789,8 @@ export function buildScoutingReport(params: {
     .sort((a, b) => a.scoreRate - b.scoreRate || b.games - a.games)
     .slice(0, 6);
 
-  // Reverse games to newest first, retain PGN only on the newest losses for optional Stockfish scan
-  const newestFirstGames = [...normalizedGames].reverse();
-  let keptLossPgns = 0;
-  const trimmedGames: ScoutedGame[] = newestFirstGames.map((g) => {
-    if (g.outcome === 'loss' && g.pgn && keptLossPgns < MAX_STORED_LOSS_PGNS) {
-      keptLossPgns += 1;
-      return g;
-    }
-    const { pgn: _omit, ...rest } = g;
-    void _omit;
-    return rest;
-  });
+  // Keep all games newest-first with PGN available in memory; strip PGN only when writing localStorage cache
+  const trimmedGames: ScoutedGame[] = [...normalizedGames].reverse();
 
   const totalGames = normalizedGames.length;
   const last30Days: Scouting30DaySummary = {
@@ -1138,12 +1141,23 @@ function writePersistentCache(username: string, report: ScoutingReport): void {
     const raw = localStorage.getItem(CACHE_STORAGE_KEY);
     const parsed: StoredCachePayload = raw ? (JSON.parse(raw) as StoredCachePayload) : { entries: [] };
     const now = Date.now();
-    // Keep cache compact (cap stored games list to 150 items in localStorage to protect quota)
+    // Keep cache compact: cap stored games to 150 and retain PGN only on recent losses (other games hydrate on demand via archiveUrl)
+    let keptLossPgns = 0;
+    const compactGames: ScoutedGame[] = report.last30Days.games.slice(0, 150).map((g) => {
+      if (g.outcome === 'loss' && g.pgn && keptLossPgns < MAX_STORED_LOSS_PGNS) {
+        keptLossPgns += 1;
+        return g;
+      }
+      const { pgn: _omit, ...rest } = g;
+      void _omit;
+      return rest;
+    });
+
     const compactReport: ScoutingReport = {
       ...report,
       last30Days: {
         ...report.last30Days,
-        games: report.last30Days.games.slice(0, 150),
+        games: compactGames,
       },
     };
     const filtered = (parsed.entries ?? []).filter(
@@ -1234,15 +1248,18 @@ export async function fetchChessComScoutingReport(
 
     // Strictly sequential archive fetches to avoid Chess.com HTTP 429 burst blocks
     for (let i = 0; i < relevantUrls.length; i++) {
+      const archiveUrl = relevantUrls[i];
       options?.onProgress?.(
         `Mengambil arsip game 30 hari terakhir (${i + 1}/${relevantUrls.length})...`
       );
       const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
-        relevantUrls[i],
+        archiveUrl,
         15000
       );
       if (Array.isArray(monthPayload.games)) {
-        allRawGames.push(...monthPayload.games);
+        for (const item of monthPayload.games) {
+          allRawGames.push({ ...item, _archiveUrl: archiveUrl });
+        }
       }
     }
 
@@ -1275,6 +1292,52 @@ export async function fetchChessComScoutingReport(
     }
     throw new Error('Gagal menghubungi API Chess.com. Periksa koneksi internetmu.');
   }
+}
+
+export function getCachedGamePgn(game: Pick<ScoutedGame, 'id' | 'url' | 'pgn'>): string | null {
+  return game.pgn ?? pgnMemoryStore.get(game.url) ?? pgnMemoryStore.get(game.id) ?? null;
+}
+
+/**
+ * Ensures PGN text is available for a scouted game so it can be reviewed locally with Stockfish.
+ * Checks inline PGN and in-memory store first; if loaded from compact localStorage cache after
+ * page reload, fetches only the single monthly archive containing the game.
+ */
+export async function ensureScoutedGamePgn(
+  game: ScoutedGame,
+  username: string
+): Promise<string> {
+  const existing = getCachedGamePgn(game);
+  if (existing) return existing;
+
+  let archiveUrl = game.archiveUrl;
+  if (!archiveUrl) {
+    const dt = new Date(game.endTimeUnix * 1000);
+    const yyyy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    archiveUrl = `${CHESS_COM_API_BASE}/player/${encodeURIComponent(
+      username.toLowerCase()
+    )}/games/${yyyy}/${mm}`;
+  }
+
+  const payload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(archiveUrl, 15000);
+  const games = payload.games ?? [];
+
+  let matchedPgn: string | null = null;
+  for (const raw of games) {
+    if (raw.pgn && raw.url) {
+      pgnMemoryStore.set(raw.url, raw.pgn);
+    }
+    if (raw.url === game.url && raw.pgn) {
+      matchedPgn = raw.pgn;
+    }
+  }
+
+  if (!matchedPgn) {
+    throw new Error('PGN untuk partai ini tidak ditemukan di arsip Chess.com.');
+  }
+
+  return matchedPgn;
 }
 
 function formatDateId(unixSec: number): string {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   AlertCircle,
@@ -75,16 +75,36 @@ import {
   saveGameSummary,
   saveSettings,
 } from './utils/storage';
-import { AcademyView } from './components/AcademyView';
 import { AdvantageChart } from './components/AdvantageChart';
 import { ChessBoard } from './components/ChessBoard';
 import { CoachPanel } from './components/CoachPanel';
 import { ConfirmModal } from './components/ConfirmModal';
 import { EvalBar } from './components/EvalBar';
-import { OpeningExplorerView } from './components/OpeningExplorerView';
-import { ReviewHistoryView } from './components/ReviewHistoryView';
-import { ScoutingView } from './components/ScoutingView';
-import { SettingsModal } from './components/SettingsModal';
+
+const AcademyView = lazy(() =>
+  import('./components/AcademyView').then((m) => ({ default: m.AcademyView }))
+);
+const OpeningExplorerView = lazy(() =>
+  import('./components/OpeningExplorerView').then((m) => ({ default: m.OpeningExplorerView }))
+);
+const ReviewHistoryView = lazy(() =>
+  import('./components/ReviewHistoryView').then((m) => ({ default: m.ReviewHistoryView }))
+);
+const ScoutingView = lazy(() =>
+  import('./components/ScoutingView').then((m) => ({ default: m.ScoutingView }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+
+function TabLoadingFallback({ label }: { label: string }) {
+  return (
+    <div className="ui-surface border rounded-2xl p-10 text-center space-y-2.5">
+      <Loader2 className="w-6 h-6 animate-spin text-accent mx-auto" />
+      <p className="text-xs text-slate-400">Memuat {label}...</p>
+    </div>
+  );
+}
 
 const START_FEN = new Chess().fen();
 
@@ -1390,7 +1410,7 @@ export function App() {
     <div className="min-h-screen ui-canvas text-slate-100 flex flex-col">
       {/* Top Navigation Header */}
       <header className="sticky top-0 z-30 border-b ui-header backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 lg:py-0 lg:h-16 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5 lg:gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
             <div className="w-9 h-9 rounded-xl ui-brand-badge flex items-center justify-center shadow-lg text-white font-black text-lg shrink-0">
               ♞
@@ -1399,77 +1419,16 @@ export function App() {
               <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap">
                 Karsa Catur
               </h1>
-              <p className="text-[11px] text-slate-400 hidden xl:block whitespace-nowrap">
+              <p className="text-[11px] text-slate-400 hidden 2xl:block whitespace-nowrap">
                 Stockfish WASM + Hybrid AI Coach
               </p>
             </div>
           </div>
 
-          <nav className="flex items-center gap-1 ui-surface border p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setActiveTab('play')}
-              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'play' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Swords className="w-4 h-4" />
-              <span>Bermain</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('academy')}
-              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'academy' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <GraduationCap className="w-4 h-4" />
-              <span>Akademi</span>
-              <span className="hidden lg:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-accent-light">
-                {academyProgress.solvedDrillIds.length}/{totalDrills}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('explorer')}
-              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'explorer' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Compass className="w-4 h-4" />
-              <span>Explorer</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('scouting')}
-              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'scouting' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Radar className="w-4 h-4" />
-              <span>Scouting</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
-                activeTab === 'history' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <History className="w-4 h-4" />
-              <span className="hidden sm:inline">Riwayat</span>
-              {savedGames.length > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-slate-300">
-                  {savedGames.length}
-                </span>
-              )}
-            </button>
-          </nav>
-
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 lg:order-3 shrink-0">
             <div
               title={activeEngineName}
-              className={`hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${
+              className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${
                 engineStatus === 'ready'
                   ? 'bg-accent-soft border-accent text-accent-light'
                   : engineStatus === 'error'
@@ -1490,7 +1449,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="relative px-3 py-2 rounded-xl ui-surface hover:border-accent border text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="relative px-2.5 sm:px-3 py-2 rounded-xl ui-surface hover:border-accent border text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Settings className="w-4 h-4" />
               <span className="hidden sm:inline">Pengaturan</span>
@@ -1502,6 +1461,67 @@ export function App() {
               />
             </button>
           </div>
+
+          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-5 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setActiveTab('play')}
+              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'play' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Swords className="w-4 h-4 shrink-0" />
+              <span>Bermain</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('academy')}
+              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'academy' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4 shrink-0" />
+              <span>Akademi</span>
+              <span className="hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-accent-light">
+                {academyProgress.solvedDrillIds.length}/{totalDrills}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('explorer')}
+              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'explorer' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Compass className="w-4 h-4 shrink-0" />
+              <span>Explorer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('scouting')}
+              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'scouting' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Radar className="w-4 h-4 shrink-0" />
+              <span>Scouting</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'history' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <History className="w-4 h-4 shrink-0" />
+              <span>Riwayat</span>
+              {savedGames.length > 0 && (
+                <span className="hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-slate-300">
+                  {savedGames.length}
+                </span>
+              )}
+            </button>
+          </nav>
         </div>
       </header>
 
@@ -2046,63 +2066,76 @@ export function App() {
         {/* TAB 2: AKADEMI TEORI & LATIHAN INTERAKTIF                             */}
         {/* ===================================================================== */}
         {activeTab === 'academy' && (
-          <AcademyView
-            progress={academyProgress}
-            boardTheme={settings.boardTheme}
-            onMarkDrillSolved={handleMarkDrillSolved}
-            onMarkLessonCompleted={handleMarkLessonCompleted}
-            onOpenExplorer={() => setActiveTab('explorer')}
-          />
+          <Suspense fallback={<TabLoadingFallback label="Akademi Catur" />}>
+            <AcademyView
+              progress={academyProgress}
+              boardTheme={settings.boardTheme}
+              onMarkDrillSolved={handleMarkDrillSolved}
+              onMarkLessonCompleted={handleMarkLessonCompleted}
+              onOpenExplorer={() => setActiveTab('explorer')}
+            />
+          </Suspense>
         )}
 
         {/* ===================================================================== */}
         {/* TAB 3: ANALISIS MANDIRI & OPENING EXPLORER                            */}
         {/* ===================================================================== */}
         {activeTab === 'explorer' && (
-          <OpeningExplorerView
-            boardTheme={settings.boardTheme}
-            engineReady={engineStatus === 'ready'}
-            onPracticePosition={(fen, sanMoves, orient) =>
-              requestPracticeFromExplorer(fen, sanMoves, orient)
-            }
-          />
+          <Suspense fallback={<TabLoadingFallback label="Opening Explorer" />}>
+            <OpeningExplorerView
+              boardTheme={settings.boardTheme}
+              engineReady={engineStatus === 'ready'}
+              onPracticePosition={(fen, sanMoves, orient) =>
+                requestPracticeFromExplorer(fen, sanMoves, orient)
+              }
+            />
+          </Suspense>
         )}
 
         {/* ===================================================================== */}
         {/* TAB 4: SCOUTING AKUN CHESS.COM                                        */}
         {/* ===================================================================== */}
         {activeTab === 'scouting' && (
-          <ScoutingView
-            geminiApiKey={settings.geminiApiKey}
-            geminiModel={settings.geminiModel}
-            engineReady={engineStatus === 'ready'}
-            onOpenSettings={() => setSettingsOpen(true)}
-          />
+          <Suspense fallback={<TabLoadingFallback label="Scouting Chess.com" />}>
+            <ScoutingView
+              boardTheme={settings.boardTheme}
+              geminiApiKey={settings.geminiApiKey}
+              geminiModel={settings.geminiModel}
+              engineReady={engineStatus === 'ready'}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          </Suspense>
         )}
 
         {/* ===================================================================== */}
         {/* TAB 5: RIWAYAT & PROGRES                                              */}
         {/* ===================================================================== */}
         {activeTab === 'history' && (
-          <ReviewHistoryView
-            games={savedGames}
-            academyProgress={academyProgress}
-            onOpenReview={handleOpenSavedReview}
-            onDeleteGame={(id) => setSavedGames(deleteSavedGame(id))}
-            onGoToAcademy={() => setActiveTab('academy')}
-            onGoToPlay={() => setActiveTab('play')}
-          />
+          <Suspense fallback={<TabLoadingFallback label="Riwayat Partai" />}>
+            <ReviewHistoryView
+              games={savedGames}
+              academyProgress={academyProgress}
+              onOpenReview={handleOpenSavedReview}
+              onDeleteGame={(id) => setSavedGames(deleteSavedGame(id))}
+              onGoToAcademy={() => setActiveTab('academy')}
+              onGoToPlay={() => setActiveTab('play')}
+            />
+          </Suspense>
         )}
       </main>
 
-      <SettingsModal
-        open={settingsOpen}
-        settings={settings}
-        activeEngineName={activeEngineName}
-        engineFallbackNotice={engineFallbackNotice}
-        onUpdate={(next) => setSettings(next)}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            settings={settings}
+            activeEngineName={activeEngineName}
+            engineFallbackNotice={engineFallbackNotice}
+            onUpdate={(next) => setSettings(next)}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         open={Boolean(pendingConfirm)}
