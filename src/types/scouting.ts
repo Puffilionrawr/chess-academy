@@ -1,0 +1,204 @@
+export type ChessComTimeClass = 'rapid' | 'blitz' | 'bullet' | 'daily';
+
+export type GameOutcome = 'win' | 'loss' | 'draw';
+
+export type TerminationCategory =
+  | 'checkmate'
+  | 'resigned'
+  | 'timeout'
+  | 'abandoned'
+  | 'draw'
+  | 'other';
+
+export interface ScoutingPlayerProfile {
+  username: string;
+  displayUsername: string;
+  name: string | null;
+  title: string | null;
+  avatar: string | null;
+  profileUrl: string;
+  countryCode: string | null;
+  league: string | null;
+  status: string;
+  followers: number;
+  joinedUnix: number;
+  lastOnlineUnix: number | null;
+  accountAgeLabel: string;
+  accountAgeDays: number;
+}
+
+export interface TimeClassAllTimeStat {
+  timeClass: ChessComTimeClass;
+  currentRating: number;
+  bestRating: number | null;
+  bestDateUnix: number | null;
+  bestGameUrl: string | null;
+  rd: number | null;
+  win: number;
+  loss: number;
+  draw: number;
+  total: number;
+  winRate: number;
+}
+
+export interface ScoutedGame {
+  id: string;
+  url: string;
+  endTimeUnix: number;
+  timeClass: ChessComTimeClass;
+  timeControl: string;
+  rated: boolean;
+  playerColor: 'w' | 'b';
+  playerRating: number;
+  opponentUsername: string;
+  opponentRating: number;
+  outcome: GameOutcome;
+  playerResultCode: string;
+  opponentResultCode: string;
+  terminationCategory: TerminationCategory;
+  terminationLabel: string;
+  eco: string;
+  openingName: string;
+  moveCount: number;
+  playerAccuracy: number | null;
+  /** PGN retained for recent losses to support optional client-side Stockfish sampling */
+  pgn?: string;
+}
+
+export interface OpeningStat {
+  key: string;
+  eco: string;
+  name: string;
+  color: 'w' | 'b';
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  scoreRate: number;
+  avgOpponentRating: number;
+}
+
+export interface RatingPoint {
+  endTimeUnix: number;
+  rating: number;
+  outcome: GameOutcome;
+  opponentUsername: string;
+  opponentRating: number;
+  gameUrl: string;
+  openingName: string;
+}
+
+export interface TimeClass30DayTrend {
+  timeClass: ChessComTimeClass;
+  gamesCount: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  startRating: number;
+  endRating: number;
+  ratingDelta: number;
+  peakRating: number;
+  lowRating: number;
+  points: RatingPoint[];
+}
+
+export type WeaknessSeverity = 'high' | 'medium' | 'info';
+
+export type WeaknessCategory =
+  | 'opening'
+  | 'color'
+  | 'time'
+  | 'phase'
+  | 'psychology'
+  | 'rating_gap'
+  | 'matchup';
+
+export interface WeaknessFinding {
+  id: string;
+  severity: WeaknessSeverity;
+  category: WeaknessCategory;
+  title: string;
+  metricBadge: string;
+  evidence: string;
+  counterTip: string;
+}
+
+export interface ColorSplitStat {
+  games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+}
+
+export interface TerminationBreakdown {
+  checkmate: number;
+  resigned: number;
+  timeout: number;
+  abandoned: number;
+  other: number;
+}
+
+export interface Scouting30DaySummary {
+  windowDays: number;
+  totalGames: number;
+  excludedVariantGames: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  whiteStats: ColorSplitStat;
+  blackStats: ColorSplitStat;
+  avgAccuracy: number | null;
+  accuracySampleCount: number;
+  lossBreakdown: TerminationBreakdown;
+  winBreakdown: TerminationBreakdown;
+  avgMovesAll: number;
+  avgMovesOnWin: number;
+  avgMovesOnLoss: number;
+  shortLossesCount: number;
+  longLossesCount: number;
+  longestWinStreak: number;
+  longestLossStreak: number;
+  tiltClusters: number;
+  vsHigherRated: ColorSplitStat;
+  vsLowerRated: ColorSplitStat;
+  primaryTimeClass: ChessComTimeClass | null;
+  trendsByTimeClass: Partial<Record<ChessComTimeClass, TimeClass30DayTrend>>;
+  whiteOpenings: OpeningStat[];
+  blackOpenings: OpeningStat[];
+  vulnerableOpenings: OpeningStat[];
+  /** Sorted newest first */
+  games: ScoutedGame[];
+}
+
+export interface PhaseErrorStat {
+  moves: number;
+  blunders: number;
+  mistakes: number;
+  inaccuracies: number;
+  avgWinProbLoss: number;
+}
+
+export interface StockfishPhaseScanResult {
+  gamesScanned: number;
+  movesAnalyzed: number;
+  overallAccuracy: number;
+  byPhase: Record<'opening' | 'middlegame' | 'endgame', PhaseErrorStat>;
+  weakestPhase: 'opening' | 'middlegame' | 'endgame' | null;
+  scannedGameUrls: string[];
+}
+
+export interface ScoutingReport {
+  fetchedAtIso: string;
+  fromCache: boolean;
+  profile: ScoutingPlayerProfile;
+  allTimeStats: Partial<Record<ChessComTimeClass, TimeClassAllTimeStat>>;
+  tacticsHighest: number | null;
+  puzzleRushBest: number | null;
+  last30Days: Scouting30DaySummary;
+  weaknesses: WeaknessFinding[];
+  deterministicBrief: string;
+}

@@ -1,0 +1,215 @@
+import {
+  buildScoutingMarkdown,
+  buildScoutingReport,
+  countFullMovesFromPgn,
+  formatAccountAge,
+  normalizeChessComOpeningName,
+  parseChessComInput,
+  selectRelevantArchiveUrls,
+  type RawChessComGame,
+} from '../src/services/chessComScouting.ts';
+
+function assert(condition: boolean, label: string) {
+  if (!condition) {
+    console.error(`[FAIL] ${label}`);
+    process.exit(1);
+  }
+  console.log(`[PASS] ${label}`);
+}
+
+// 1. Input parsing (URL variants & plain usernames)
+const validInputs: Array<[string, string]> = [
+  ['https://www.chess.com/member/thegreattomo', 'thegreattomo'],
+  ['https://chess.com/member/TheGreatTomo/', 'thegreattomo'],
+  ['http://www.chess.com/member/TheGreatTomo?tab=stats', 'thegreattomo'],
+  ['chess.com/member/TheGreatTomo/games', 'thegreattomo'],
+  ['https://www.chess.com/stats/live/rapid/TheGreatTomo', 'thegreattomo'],
+  ['TheGreatTomo', 'thegreattomo'],
+  ['  @TheGreatTomo  ', 'thegreattomo'],
+  ['hikaru', 'hikaru'],
+];
+
+for (const [input, expected] of validInputs) {
+  const res = parseChessComInput(input);
+  assert(res.ok && res.username === expected, `parseChessComInput("${input}") -> "${expected}"`);
+}
+
+const invalidInputs = [
+  '',
+  '   ',
+  'https://lichess.org/@/hikaru',
+  'https://www.chess.com/players/hikaru-nakamura',
+  'invalid username with spaces',
+];
+
+for (const bad of invalidInputs) {
+  const res = parseChessComInput(bad);
+  assert(!res.ok, `parseChessComInput rejects "${bad}"`);
+}
+
+// 2. Opening name normalization
+const op1 = normalizeChessComOpeningName(
+  'https://www.chess.com/openings/Ruy-Lopez-Opening-Cozio-Defense-4.O-O-a6-5.Ba4',
+  '[ECO "C60"]'
+);
+assert(
+  op1.eco === 'C60' && op1.name === 'Ruy Lopez Opening Cozio Defense',
+  `normalizeChessComOpeningName strips move suffix -> "${op1.name}" (${op1.eco})`
+);
+
+const op2 = normalizeChessComOpeningName(
+  'https://www.chess.com/openings/Caro-Kann-Defense-Advance-Variation-3...Bf5',
+  '[ECO "B12"]'
+);
+assert(
+  op2.eco === 'B12' && op2.name === 'Caro Kann Defense Advance Variation',
+  `normalizeChessComOpeningName strips black move suffix -> "${op2.name}"`
+);
+
+// 3. Move counter from PGN with clock comments
+const samplePgn = `[Event "Live Chess"]
+[ECO "C60"]
+
+1. e4 {[%clk 0:04:59.8]} 1... e5 {[%clk 0:04:58.3]} 2. Nf3 Nc6 27. Kh1 {[%clk 0:00:13.5]} 1-0`;
+assert(countFullMovesFromPgn(samplePgn) === 27, 'countFullMovesFromPgn parses move 27 cleanly');
+
+// 4. Account age formatting
+const nowMs = Date.UTC(2026, 11, 31, 8, 0, 0);
+const joined2023 = Math.floor(Date.UTC(2023, 5, 16, 0, 0, 0) / 1000);
+const age = formatAccountAge(joined2023, nowMs);
+assert(age.label.includes('3 tahun'), `formatAccountAge -> "${age.label}"`);
+
+// 5. Relevant archive selection for 30-day window (including Dec 31, mid-month, and Feb boundary)
+const archives = [
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/09',
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/10',
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/11',
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/12',
+];
+const pickedDec31 = selectRelevantArchiveUrls(archives, nowMs, 30);
+assert(
+  pickedDec31.length === 1 && pickedDec31[0].endsWith('2026/12'),
+  `selectRelevantArchiveUrls on Dec 31 picks only 2026/12 (${pickedDec31.length})`
+);
+const dec15Ms = Date.UTC(2026, 11, 15, 8, 0, 0);
+const pickedDec15 = selectRelevantArchiveUrls(archives, dec15Ms, 30);
+assert(
+  pickedDec15.length === 2 &&
+    pickedDec15[0].endsWith('2026/11') &&
+    pickedDec15[1].endsWith('2026/12'),
+  `selectRelevantArchiveUrls on Dec 15 picks 2026/11 and 2026/12 (${pickedDec15.length})`
+);
+const marArchives = [
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/01',
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/02',
+  'https://api.chess.com/pub/player/thegreattomo/games/2026/03',
+];
+const mar1Ms = Date.UTC(2026, 2, 1, 8, 0, 0);
+const pickedMar1 = selectRelevantArchiveUrls(marArchives, mar1Ms, 30);
+assert(
+  pickedMar1.length === 3,
+  `selectRelevantArchiveUrls on Mar 1 spans Jan/Feb/Mar (${pickedMar1.length})`
+);
+
+// 6. Full deterministic report aggregation, weakness detection & Markdown export
+const nowUnix = Math.floor(nowMs / 1000);
+const mockGames: RawChessComGame[] = [];
+
+// Add 6 timeout losses as Black in Sicilian Defense in rapid succession (triggers opening, color, timeout, short-loss, tilt)
+for (let i = 0; i < 6; i++) {
+  mockGames.push({
+    url: `https://www.chess.com/game/live/loss-${i}`,
+    end_time: nowUnix - 10000 + i * 300,
+    time_class: 'blitz',
+    time_control: '300',
+    rated: true,
+    rules: 'chess',
+    eco: 'https://www.chess.com/openings/Sicilian-Defense-Open-2.Nf3-d6',
+    pgn: '[ECO "B20"]\n\n1. e4 c5 2. Nf3 d6 15. Qh5# 1-0',
+    accuracies: { white: 84, black: 62 },
+    white: { username: `OppW${i}`, rating: 800, result: 'win' },
+    black: { username: 'TheGreatTomo', rating: 780 - i * 8, result: 'timeout' },
+  });
+}
+
+// Add 6 wins as White in Ruy Lopez
+for (let i = 0; i < 6; i++) {
+  mockGames.push({
+    url: `https://www.chess.com/game/live/win-${i}`,
+    end_time: nowUnix - 50000 + i * 1800,
+    time_class: 'blitz',
+    time_control: '300',
+    rated: true,
+    rules: 'chess',
+    eco: 'https://www.chess.com/openings/Ruy-Lopez-Opening-3...a6',
+    pgn: '[ECO "C60"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 32. Re8# 1-0',
+    accuracies: { white: 88, black: 70 },
+    white: { username: 'TheGreatTomo', rating: 760 + i * 8, result: 'win' },
+    black: { username: `OppB${i}`, rating: 775, result: 'checkmated' },
+  });
+}
+
+// Add 1 non-standard variant game (should be counted in excludedVariantGames)
+mockGames.push({
+  url: 'https://www.chess.com/game/live/chess960-1',
+  end_time: nowUnix - 2000,
+  time_class: 'blitz',
+  rules: 'chess960',
+  white: { username: 'TheGreatTomo', rating: 800, result: 'win' },
+  black: { username: 'VarOpp', rating: 800, result: 'resigned' },
+});
+
+const report = buildScoutingReport({
+  username: 'thegreattomo',
+  nowMs,
+  rawPlayer: {
+    username: 'thegreattomo',
+    url: 'https://www.chess.com/member/TheGreatTomo',
+    country: 'https://api.chess.com/pub/country/ID',
+    league: 'Legend',
+    joined: joined2023,
+    last_online: nowUnix,
+    status: 'basic',
+    followers: 16,
+  },
+  rawStats: {
+    chess_rapid: { last: { rating: 1416 }, best: { rating: 1416 }, record: { win: 660, loss: 553, draw: 45 } },
+    chess_blitz: { last: { rating: 776 }, best: { rating: 781 }, record: { win: 459, loss: 394, draw: 16 } },
+    tactics: { highest: { rating: 1330 } },
+  },
+  rawGames: mockGames,
+});
+
+assert(report.profile.displayUsername === 'TheGreatTomo', 'Preserves display username casing');
+assert(report.profile.league === 'Legend', 'Extracts league field');
+assert(report.profile.countryCode === 'ID', 'Extracts country code');
+assert(report.last30Days.totalGames === 12, `Counts 12 standard games (got ${report.last30Days.totalGames})`);
+assert(report.last30Days.excludedVariantGames === 1, 'Excludes non-standard variant game cleanly');
+assert(report.last30Days.whiteStats.winRate === 100, 'White winrate 100%');
+assert(report.last30Days.blackStats.winRate === 0, 'Black winrate 0%');
+assert(report.last30Days.tiltClusters >= 1, 'Detects tilt cluster on consecutive quick losses');
+assert(
+  report.weaknesses.some((w) => w.category === 'time'),
+  'Detects time-trouble weakness'
+);
+assert(
+  report.weaknesses.some((w) => w.category === 'opening'),
+  'Detects vulnerable opening weakness'
+);
+assert(
+  report.weaknesses.some((w) => w.category === 'color'),
+  'Detects color imbalance weakness'
+);
+assert(
+  report.weaknesses.some((w) => w.category === 'rating_gap'),
+  'Detects Rapid vs Blitz rating gap'
+);
+
+const md = buildScoutingMarkdown(report, '### Profil & Karakter Permainan\nAnalisis uji coba.');
+assert(md.includes('# Laporan Scouting Chess.com: TheGreatTomo'), 'Markdown includes title');
+assert(md.includes('Liga:** Legend'), 'Markdown includes league');
+assert(md.includes('Ruy Lopez Opening'), 'Markdown includes White opening');
+assert(md.includes('Sicilian Defense Open'), 'Markdown includes Black opening');
+assert(md.includes('Analisis uji coba.'), 'Markdown embeds AI analysis');
+
+console.log('\nAll scouting verification checks passed!');

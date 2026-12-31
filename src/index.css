@@ -162,3 +162,96 @@
 .chess-square-transition {
   transition: background-color 140ms ease, box-shadow 140ms ease;
 }
+
+/* Clean print / PDF export styles for Scouting dossier */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  html,
+  body,
+  .ui-canvas {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  header,
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-card,
+  .ui-surface,
+  .ui-surface-deep {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-report h2,
+  .print-report h3,
+  .print-report h4,
+  .print-report strong,
+  .print-report .text-white,
+  .print-report .text-slate-100,
+  .print-report .text-slate-200 {
+    color: #0f172a !important;
+  }
+
+  .print-report .text-slate-300,
+  .print-report .text-slate-400,
+  .print-report .text-slate-500 {
+    color: #475569 !important;
+  }
+
+  .print-report .text-accent,
+  .print-report .text-accent-light {
+    color: #047857 !important;
+  }
+
+  .print-report .text-emerald-300 {
+    color: #047857 !important;
+  }
+
+  .print-report .text-rose-300,
+  .print-report .text-rose-200 {
+    color: #be123c !important;
+  }
+
+  .print-report .text-amber-300,
+  .print-report .text-amber-200 {
+    color: #b45309 !important;
+  }
+
+  .print-report .bg-slate-950\/60,
+  .print-report .bg-slate-900\/70,
+  .print-report .bg-slate-900\/60,
+  .print-report .bg-slate-800 {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .print-report table {
+    font-size: 10px !important;
+  }
+}

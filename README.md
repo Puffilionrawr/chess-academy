@@ -25,7 +25,12 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terst
 4. **Analisis Mandiri & Opening Explorer (`src/components/OpeningExplorerView.tsx`)**
    - Mainkan bidak Putih maupun Hitam sendiri di papan dengan **EvalBar**, auto-evaluasi Stockfish MultiPV 3, **Akurasi Putih & Akurasi Hitam**, grafik keunggulan *drag scrubbing*, import **FEN**, dan database **Opening Explorer Lichess** (`Master` & `Klub 1600–2500`).
 
-5. **Akademi Interaktif (16 Modul / 32 Latihan)** & **Tema UI Dinamis**
+5. **Scouting Akun Chess.com + Ekspor PDF/Markdown (`src/components/ScoutingView.tsx` + `src/services/chessComScouting.ts`)**
+   - Masukkan username atau tautan profil Chess.com (misal `https://www.chess.com/member/thegreattomo` atau `TheGreatTomo`) untuk menarik profil, liga, umur akun, rating sepanjang masa, tren 30 hari, opening favorit Putih/Hitam, dan daftar partai terbaru langsung dari PubAPI Chess.com (sequential fetch + cache lokal 15 menit).
+   - Deteksi kelemahan deterministik (opening rentan, manajemen waktu, ketimpangan warna, panjang partai, streak/tilt, gap rating) plus **Scan Blunder Stockfish WASM** opsional pada sampel kekalahan terbaru.
+   - Ringkasan & strategi persiapan disusun oleh **Gemini API** (dengan fallback deterministik saat offline/tanpa API key) serta mendukung ekspor laporan ke **Markdown (`.md`)** dan **PDF** (`@media print`).
+
+6. **Akademi Interaktif (16 Modul / 32 Latihan)** & **Tema UI Dinamis**
    - 16 modul terkurasi (139 demonstrasi + 32 latihan praktik terverifikasi) serta 3 tema papan yang menyelaraskan seluruh warna UI (*Turnamen Hijau*, *Kayu Klasik*, *Modern Biru*) dan panah kalkulasi klik-kanan.
 
 ## Menjalankan & Memverifikasi Secara Lokal
@@ -35,5 +40,7 @@ npm install
 npm run dev
 npm run verify:curriculum
 npm run verify:fide
+npm run verify:classifier
+npm run verify:scouting
 npm run build
 ```

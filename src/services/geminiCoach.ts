@@ -1,5 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import type { EngineAnalysis, GeminiModelId, MoveRecord, TokenUsageDelta } from '../types/chess';
+import type {
+  ChessComTimeClass,
+  ScoutingReport,
+  StockfishPhaseScanResult,
+} from '../types/scouting';
+import { TIME_CLASS_LABELS } from './chessComScouting';
 import { CLASSIFICATION_META, PIECE_NAMES_ID, formatEngineScore } from '../utils/chessHelpers';
 import { recordGeminiUsage } from '../utils/storage';
 
@@ -225,5 +231,141 @@ export async function testGeminiConnection(
     };
   } catch (err) {
     return { ok: false, message: extractErrorMessage(err) };
+  }
+}
+
+const SCOUTING_SYSTEM_INSTRUCTION = `Kamu adalah analis dan pelatih catur tingkat Grandmaster yang membuat laporan scouting lawan untuk pemain Indonesia secara tajam, kritis, objektif, dan langsung bisa dipraktikkan.
+
+ATURAN ANTI-HALUSINASI (WAJIB DIPATUHI):
+1. Semua rating, perubahan tren, liga, umur akun, pembukaan (ECO), persentase menang/kalah, statistik waktu, dan hasil scan Stockfish yang diberikan di bawah adalah FAKTA TERVERIFIKASI dari API Chess.com dan engine.
+2. DILARANG KERAS mengarang angka, nama pembukaan, statistik, atau kelemahan yang tidak didukung data di bawah.
+3. Jika jumlah pertandingan 30 hari terakhir adalah 0 atau sedikit (< 10 partai), sebutkan keterbatasan sampel tersebut secara jujur.
+4. Gunakan Bahasa Indonesia yang rapi, lugas, tanpa basa-basi pembuka/penutup, dan hindari tanda pisah panjang (em dash).
+5. Susun jawaban menggunakan tepat 4 subjudul Markdown (###) yang ringkas dan padat:
+   ### Profil & Karakter Permainan
+   ### Kelemahan Paling Krusial
+   ### Rencana Persiapan Pembukaan
+   ### Strategi Praktis di Papan`;
+
+function buildScoutingFactPrompt(
+  report: ScoutingReport,
+  stockfishScan?: StockfishPhaseScanResult | null
+): string {
+  const { profile, allTimeStats, last30Days, weaknesses } = report;
+
+  const ratingsLines = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[])
+    .filter((tc) => Boolean(allTimeStats[tc]))
+    .map((tc) => {
+      const s = allTimeStats[tc]!;
+      return `- ${TIME_CLASS_LABELS[tc]}: saat ini ${s.currentRating}, puncak ${s.bestRating ?? '-'}, rekor ${s.win}M-${s.draw}S-${s.loss}K (${s.winRate}% WR)`;
+    })
+    .join('\n');
+
+  const trendLines = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[])
+    .filter((tc) => Boolean(last30Days.trendsByTimeClass[tc]))
+    .map((tc) => {
+      const t = last30Days.trendsByTimeClass[tc]!;
+      const delta = t.ratingDelta >= 0 ? `+${t.ratingDelta}` : `${t.ratingDelta}`;
+      return `- ${TIME_CLASS_LABELS[tc]}: ${t.gamesCount} game (${t.wins}M-${t.draws}S-${t.losses}K, ${t.winRate}% WR), rating ${t.startRating} -> ${t.endRating} (${delta}), rentang ${t.lowRating}-${t.peakRating}`;
+    })
+    .join('\n');
+
+  const topWhite =
+    last30Days.whiteOpenings
+      .slice(0, 5)
+      .map((o) => `- [${o.eco}] ${o.name}: ${o.games} game (${o.wins}M-${o.draws}S-${o.losses}K, skor ${o.scoreRate}%, avg lawan ${o.avgOpponentRating})`)
+      .join('\n') || '- Tidak ada data';
+
+  const topBlack =
+    last30Days.blackOpenings
+      .slice(0, 5)
+      .map((o) => `- [${o.eco}] ${o.name}: ${o.games} game (${o.wins}M-${o.draws}S-${o.losses}K, skor ${o.scoreRate}%, avg lawan ${o.avgOpponentRating})`)
+      .join('\n') || '- Tidak ada data';
+
+  const weaknessLines = weaknesses
+    .map((w) => `- [${w.severity.toUpperCase()}] ${w.title} (${w.metricBadge}): ${w.evidence}`)
+    .join('\n');
+
+  const stockfishBlock = stockfishScan
+    ? `HASIL SCAN BLUNDER STOCKFISH WASM (SAMPEL ${stockfishScan.gamesScanned} KEKALAHAN TERAKHIR, ${stockfishScan.movesAnalyzed} LANGKAH, AKURASI ${stockfishScan.overallAccuracy}%):
+- Opening: ${stockfishScan.byPhase.opening.moves} langkah, ${stockfishScan.byPhase.opening.blunders} blunder, ${stockfishScan.byPhase.opening.mistakes} mistake, avg loss ${stockfishScan.byPhase.opening.avgWinProbLoss}%
+- Middlegame: ${stockfishScan.byPhase.middlegame.moves} langkah, ${stockfishScan.byPhase.middlegame.blunders} blunder, ${stockfishScan.byPhase.middlegame.mistakes} mistake, avg loss ${stockfishScan.byPhase.middlegame.avgWinProbLoss}%
+- Endgame: ${stockfishScan.byPhase.endgame.moves} langkah, ${stockfishScan.byPhase.endgame.blunders} blunder, ${stockfishScan.byPhase.endgame.mistakes} mistake, avg loss ${stockfishScan.byPhase.endgame.avgWinProbLoss}%
+- Fase terlemah menurut Stockfish: ${stockfishScan.weakestPhase ?? 'tidak cukup sampel'}`
+    : 'HASIL SCAN STOCKFISH WASM: Belum dijalankan (gunakan statistik perilaku dan opening di atas saja).';
+
+  return `DATA SCOUTING TERVERIFIKASI CHESS.COM:
+Profil:
+- Username: ${profile.displayUsername}${profile.title ? ` (${profile.title})` : ''}
+- Liga: ${profile.league ?? 'Tidak aktif / tidak tersedia'}
+- Umur akun: ${profile.accountAgeLabel}
+- Negara: ${profile.countryCode ?? '-'} | Status: ${profile.status} | Tactics tertinggi: ${report.tacticsHighest ?? '-'}
+
+Rating Sepanjang Masa:
+${ratingsLines || '- Belum ada rating tercatat'}
+
+Ringkasan 30 Hari Terakhir:
+- Total partai standar: ${last30Days.totalGames} (${last30Days.wins}M-${last30Days.draws}S-${last30Days.losses}K, ${last30Days.winRate}% WR)
+- Putih: ${last30Days.whiteStats.games} game (${last30Days.whiteStats.winRate}% WR) | Hitam: ${last30Days.blackStats.games} game (${last30Days.blackStats.winRate}% WR)
+- Rata-rata akurasi Chess.com: ${last30Days.avgAccuracy !== null ? `${last30Days.avgAccuracy}% (dari ${last30Days.accuracySampleCount} game)` : 'tidak tersedia'}
+- Panjang partai rata-rata: ${last30Days.avgMovesAll} langkah (menang ${last30Days.avgMovesOnWin}, kalah ${last30Days.avgMovesOnLoss}); kalah <=20 langkah: ${last30Days.shortLossesCount}; kalah >=40 langkah: ${last30Days.longLossesCount}
+- Penyebab kekalahan: skakmat=${last30Days.lossBreakdown.checkmate}, menyerah=${last30Days.lossBreakdown.resigned}, timeout=${last30Days.lossBreakdown.timeout}, ditinggalkan=${last30Days.lossBreakdown.abandoned}
+- Streak: menang maks ${last30Days.longestWinStreak}x, kalah maks ${last30Days.longestLossStreak}x, sesi tilt (3+ kalah dalam <20 menit): ${last30Days.tiltClusters}x
+- Vs lawan >= +50 Elo: ${last30Days.vsHigherRated.games} game (${last30Days.vsHigherRated.winRate}% WR) | Vs lawan <= -50 Elo: ${last30Days.vsLowerRated.games} game (${last30Days.vsLowerRated.winRate}% WR)
+
+Tren Rating 30 Hari per Mode:
+${trendLines || '- Tidak ada pertandingan dalam 30 hari terakhir'}
+
+Opening Favorit sebagai Putih (30 hari):
+${topWhite}
+
+Opening Favorit sebagai Hitam (30 hari):
+${topBlack}
+
+Temuan Kelemahan Deterministik:
+${weaknessLines}
+
+${stockfishBlock}
+
+Tulis laporan scouting taktis dan strategis yang tajam berdasarkan data di atas. Maksimal 280 sampai 380 kata, padat, konkret, dan sebutkan angka bukti pentingnya.`;
+}
+
+/**
+ * Generates an AI scouting analysis using Gemini API strictly grounded in verified Chess.com stats
+ * and optional Stockfish WASM phase blunder metrics.
+ */
+export async function analyzeScoutingWithGemini(params: {
+  apiKey: string;
+  model: GeminiModelId;
+  report: ScoutingReport;
+  stockfishScan?: StockfishPhaseScanResult | null;
+}): Promise<string> {
+  const { apiKey, model, report, stockfishScan } = params;
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    throw new Error('API key Gemini belum diisi di Pengaturan.');
+  }
+
+  try {
+    const client = new GoogleGenAI({ apiKey: trimmedKey });
+    const interaction = await client.interactions.create({
+      model,
+      system_instruction: SCOUTING_SYSTEM_INSTRUCTION,
+      input: buildScoutingFactPrompt(report, stockfishScan),
+      store: false,
+      generation_config: {
+        thinking_level: getThinkingLevel(model),
+      },
+    });
+
+    recordGeminiUsage(model, extractUsageDelta(interaction.usage));
+
+    const text = interaction.output_text?.trim();
+    if (!text) {
+      throw new Error('Gemini mengembalikan respons kosong.');
+    }
+    return text;
+  } catch (err) {
+    throw new Error(extractErrorMessage(err));
   }
 }

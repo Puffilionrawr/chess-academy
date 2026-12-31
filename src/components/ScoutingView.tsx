@@ -1,0 +1,1575 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Award,
+  BookOpen,
+  Calendar,
+  Check,
+  Clock,
+  Copy,
+  Cpu,
+  Download,
+  ExternalLink,
+  Flame,
+  Globe2,
+  Info,
+  Loader2,
+  Printer,
+  Radar,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  Target,
+  Trophy,
+  Users,
+} from 'lucide-react';
+import {
+  TIME_CLASS_LABELS,
+  buildScoutingMarkdown,
+  fetchChessComScoutingReport,
+  loadRecentScoutedUsernames,
+} from '../services/chessComScouting';
+import { analyzeScoutingWithGemini } from '../services/geminiCoach';
+import {
+  type StockfishScanProgress,
+  scanRecentLossesWithStockfish,
+} from '../services/scoutingStockfishScanner';
+import type { GeminiModelId } from '../types/chess';
+import type {
+  ChessComTimeClass,
+  GameOutcome,
+  OpeningStat,
+  ScoutingReport,
+  StockfishPhaseScanResult,
+  WeaknessFinding,
+} from '../types/scouting';
+import { RatingTrendChart } from './RatingTrendChart';
+
+interface ScoutingViewProps {
+  geminiApiKey: string;
+  geminiModel: GeminiModelId;
+  engineReady: boolean;
+  onOpenSettings: () => void;
+}
+
+const EXAMPLE_ACCOUNTS = ['TheGreatTomo', 'Hikaru', 'MagnusCarlsen'];
+
+const MODEL_LABELS: Record<GeminiModelId, string> = {
+  'gemini-helium': 'Gemini Helium',
+  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+  'gemini-4-neon': 'Gemini 4 Neon',
+};
+
+const LEAGUE_BADGE_STYLES: Record<string, string> = {
+  Legend: 'bg-amber-500/20 text-amber-200 border-amber-400/50',
+  Champion: 'bg-purple-500/20 text-purple-200 border-purple-400/50',
+  Elite: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50',
+  Crystal: 'bg-sky-500/20 text-sky-200 border-sky-400/50',
+  Silver: 'bg-slate-400/20 text-slate-200 border-slate-400/40',
+  Bronze: 'bg-orange-500/20 text-orange-200 border-orange-400/40',
+  Stone: 'bg-stone-500/20 text-stone-200 border-stone-400/40',
+  Wood: 'bg-amber-900/30 text-amber-200 border-amber-700/50',
+};
+
+function formatDateShort(unixSec: number): string {
+  return new Date(unixSec * 1000).toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatDateTimeShort(unixSec: number): string {
+  return new Date(unixSec * 1000).toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/**
+ * Lightweight, XSS-safe Markdown renderer for Gemini scouting reports
+ * supporting ### headings, bullet points, numbered items, and **bold** spans.
+ */
+function renderInlineBold(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-white print-strong">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+const SafeMarkdownReport: React.FC<{ content: string }> = ({ content }) => {
+  const lines = content.split(/\r?\n/);
+  const blocks: React.ReactNode[] = [];
+  let listItems: string[] = [];
+
+  const flushList = (keyPrefix: string) => {
+    if (listItems.length === 0) return;
+    blocks.push(
+      <ul key={`ul-${keyPrefix}`} className="list-disc pl-5 space-y-1.5 text-slate-200">
+        {listItems.map((item, i) => (
+          <li key={i} className="leading-relaxed">
+            {renderInlineBold(item)}
+          </li>
+        ))}
+      </ul>
+    );
+    listItems = [];
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(`empty-${idx}`);
+      return;
+    }
+
+    if (line.startsWith('### ') || line.startsWith('## ')) {
+      flushList(`h-${idx}`);
+      const heading = line.replace(/^#{2,3}\s+/, '');
+      blocks.push(
+        <h4
+          key={`h-${idx}`}
+          className="text-sm font-bold text-accent-light pt-2.5 first:pt-0 tracking-tight border-b border-slate-800/80 pb-1"
+        >
+          {renderInlineBold(heading)}
+        </h4>
+      );
+      return;
+    }
+
+    if (/^[-*•]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+      listItems.push(line.replace(/^(?:[-*•]|\d+\.)\s+/, ''));
+      return;
+    }
+
+    flushList(`p-${idx}`);
+    blocks.push(
+      <p key={`p-${idx}`} className="leading-relaxed text-slate-200">
+        {renderInlineBold(line)}
+      </p>
+    );
+  });
+
+  flushList('end');
+
+  return <div className="space-y-2.5 text-xs sm:text-sm">{blocks}</div>;
+};
+
+const OpeningListCard: React.FC<{
+  title: string;
+  sideLabel: 'Putih' | 'Hitam';
+  openings: OpeningStat[];
+}> = ({ title, sideLabel, openings }) => {
+  const topList = openings.slice(0, 6);
+  return (
+    <div className="ui-surface border rounded-2xl p-4 space-y-3 print-card">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span
+            className={`w-3.5 h-3.5 rounded-sm border ${
+              sideLabel === 'Putih'
+                ? 'bg-slate-100 border-slate-400'
+                : 'bg-slate-800 border-slate-500'
+            }`}
+          />
+          <h3 className="text-sm font-bold text-white">{title}</h3>
+        </div>
+        <span className="text-[11px] font-mono text-slate-400">
+          {openings.length} variasi
+        </span>
+      </div>
+
+      {topList.length === 0 ? (
+        <p className="text-xs text-slate-500 py-4 text-center">
+          Belum ada data pembukaan sebagai {sideLabel} dalam 30 hari terakhir.
+        </p>
+      ) : (
+        <div className="space-y-2.5">
+          {topList.map((op) => {
+            const winPct = (op.wins / op.games) * 100;
+            const drawPct = (op.draws / op.games) * 100;
+            const lossPct = (op.losses / op.games) * 100;
+            const isWeak = op.games >= 3 && op.scoreRate <= 42;
+
+            return (
+              <div
+                key={op.key}
+                className="rounded-xl ui-surface-deep border border-slate-800/90 p-2.5 space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-800 text-accent-light border border-slate-700">
+                        {op.eco}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-100 truncate">
+                        {op.name}
+                      </span>
+                      {isWeak && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300">
+                          Rentan
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="text-xs font-mono font-bold text-white">
+                      {op.games} game
+                    </span>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      Skor {op.scoreRate}%
+                    </div>
+                  </div>
+                </div>
+
+                {/* W/D/L Bar */}
+                <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-800 flex">
+                  {winPct > 0 && (
+                    <div style={{ width: `${winPct}%` }} className="bg-emerald-500" />
+                  )}
+                  {drawPct > 0 && (
+                    <div style={{ width: `${drawPct}%` }} className="bg-amber-400" />
+                  )}
+                  {lossPct > 0 && (
+                    <div style={{ width: `${lossPct}%` }} className="bg-rose-500" />
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                  <span>
+                    <span className="text-emerald-300">{op.wins}M</span> ·{' '}
+                    <span className="text-amber-300">{op.draws}S</span> ·{' '}
+                    <span className="text-rose-300">{op.losses}K</span>
+                  </span>
+                  <span>Rata-rata lawan: {op.avgOpponentRating || '-'}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const ScoutingView: React.FC<ScoutingViewProps> = ({
+  geminiApiKey,
+  geminiModel,
+  engineReady,
+  onOpenSettings,
+}) => {
+  const [query, setQuery] = useState('');
+  const [recentUsers, setRecentUsers] = useState<string[]>(() => loadRecentScoutedUsernames());
+
+  // Scouting fetch state
+  const [loading, setLoading] = useState(false);
+  const [loadingStage, setLoadingStage] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<ScoutingReport | null>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  // Interactive dashboard filters
+  const [selectedTrendMode, setSelectedTrendMode] = useState<ChessComTimeClass>('rapid');
+  const [gameFilterMode, setGameFilterMode] = useState<'all' | ChessComTimeClass>('all');
+  const [gameFilterOutcome, setGameFilterOutcome] = useState<'all' | GameOutcome>('all');
+  const [gameSearchText, setGameSearchText] = useState('');
+  const [visibleGamesCount, setVisibleGamesCount] = useState(15);
+
+  // Gemini AI analysis state
+  const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiModelUsed, setAiModelUsed] = useState<GeminiModelId | null>(null);
+
+  // Optional Stockfish WASM sampling state
+  const [sfScan, setSfScan] = useState<StockfishPhaseScanResult | null>(null);
+  const [sfScanning, setSfScanning] = useState(false);
+  const [sfProgress, setSfProgress] = useState<StockfishScanProgress | null>(null);
+  const [sfError, setSfError] = useState<string | null>(null);
+  const sfAbortRef = useRef<AbortController | null>(null);
+
+  // Copy feedback
+  const [copiedMd, setCopiedMd] = useState(false);
+
+  // Request nonce to avoid stale async overwrites
+  const activeRunIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      sfAbortRef.current?.abort();
+    };
+  }, []);
+
+  const runGeminiAnalysis = useCallback(
+    async (
+      targetReport: ScoutingReport,
+      runId: number,
+      stockfishData?: StockfishPhaseScanResult | null
+    ) => {
+      if (!geminiApiKey.trim()) {
+        setAiAnalysis(null);
+        setAiError(null);
+        setAiLoading(false);
+        return;
+      }
+
+      setAiLoading(true);
+      setAiError(null);
+      try {
+        const text = await analyzeScoutingWithGemini({
+          apiKey: geminiApiKey,
+          model: geminiModel,
+          report: targetReport,
+          stockfishScan: stockfishData,
+        });
+        if (activeRunIdRef.current !== runId) return;
+        setAiAnalysis(text);
+        setAiModelUsed(geminiModel);
+      } catch (err) {
+        if (activeRunIdRef.current !== runId) return;
+        setAiError(
+          err instanceof Error ? err.message : 'Gagal menghasilkan analisis AI Gemini.'
+        );
+      } finally {
+        if (activeRunIdRef.current === runId) {
+          setAiLoading(false);
+        }
+      }
+    },
+    [geminiApiKey, geminiModel]
+  );
+
+  const handleScout = useCallback(
+    async (inputOverride?: string, forceRefresh = false) => {
+      const targetInput = (inputOverride ?? query).trim();
+      if (!targetInput) {
+        setError('Masukkan username atau tautan profil Chess.com terlebih dahulu.');
+        return;
+      }
+
+      if (inputOverride !== undefined) {
+        setQuery(inputOverride);
+      }
+
+      // Abort any ongoing Stockfish scan
+      sfAbortRef.current?.abort();
+      sfAbortRef.current = null;
+      setSfScanning(false);
+      setSfProgress(null);
+      setSfScan(null);
+      setSfError(null);
+
+      activeRunIdRef.current += 1;
+      const runId = activeRunIdRef.current;
+
+      setLoading(true);
+      setLoadingStage('Memvalidasi tautan / username Chess.com...');
+      setError(null);
+      setAiAnalysis(null);
+      setAiError(null);
+      setAvatarFailed(false);
+
+      try {
+        const fetched = await fetchChessComScoutingReport(targetInput, {
+          forceRefresh,
+          onProgress: (stage) => {
+            if (activeRunIdRef.current === runId) {
+              setLoadingStage(stage);
+            }
+          },
+        });
+        if (activeRunIdRef.current !== runId) return;
+
+        setReport(fetched);
+        setRecentUsers(loadRecentScoutedUsernames());
+
+        // Select default trend mode based on most played mode in last 30 days
+        const availableTrendModes = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[]).filter(
+          (tc) => Boolean(fetched.last30Days.trendsByTimeClass[tc])
+        );
+        if (fetched.last30Days.primaryTimeClass && fetched.last30Days.trendsByTimeClass[fetched.last30Days.primaryTimeClass]) {
+          setSelectedTrendMode(fetched.last30Days.primaryTimeClass);
+        } else if (availableTrendModes.length > 0) {
+          setSelectedTrendMode(availableTrendModes[0]);
+        }
+
+        setGameFilterMode('all');
+        setGameFilterOutcome('all');
+        setGameSearchText('');
+        setVisibleGamesCount(15);
+        setLoading(false);
+
+        // Automatically run Gemini AI explanation when API key is configured
+        if (geminiApiKey.trim()) {
+          void runGeminiAnalysis(fetched, runId, null);
+        }
+      } catch (err) {
+        if (activeRunIdRef.current !== runId) return;
+        setLoading(false);
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Terjadi kesalahan saat mengambil data Chess.com.'
+        );
+      }
+    },
+    [query, geminiApiKey, runGeminiAnalysis]
+  );
+
+  const handleRunStockfishScan = async () => {
+    if (!report || !engineReady || sfScanning) return;
+
+    sfAbortRef.current?.abort();
+    const controller = new AbortController();
+    sfAbortRef.current = controller;
+
+    setSfScanning(true);
+    setSfError(null);
+    setSfProgress(null);
+
+    try {
+      const result = await scanRecentLossesWithStockfish({
+        games: report.last30Days.games,
+        maxGames: 5,
+        signal: controller.signal,
+        onProgress: (p) => setSfProgress(p),
+      });
+      setSfScan(result);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SCAN_ABORTED') {
+        setSfError('Scan Stockfish dibatalkan.');
+      } else {
+        setSfError(
+          err instanceof Error ? err.message : 'Gagal menyelesaikan scan Stockfish.'
+        );
+      }
+    } finally {
+      setSfScanning(false);
+      setSfProgress(null);
+      sfAbortRef.current = null;
+    }
+  };
+
+  const handleCancelStockfishScan = () => {
+    sfAbortRef.current?.abort();
+  };
+
+  const handleDownloadMarkdown = () => {
+    if (!report) return;
+    const md = buildScoutingMarkdown(report, aiAnalysis, sfScan);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `scouting-${report.profile.username}-${dateStamp}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!report) return;
+    const md = buildScoutingMarkdown(report, aiAnalysis, sfScan);
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedMd(true);
+      window.setTimeout(() => setCopiedMd(false), 2000);
+    } catch {
+      // Fallback: download instead if clipboard API is unavailable
+      handleDownloadMarkdown();
+    }
+  };
+
+  const handleExportPdf = () => {
+    if (!report) return;
+    window.print();
+  };
+
+  const filteredGames = useMemo(() => {
+    if (!report) return [];
+    const needle = gameSearchText.trim().toLowerCase();
+    return report.last30Days.games.filter((g) => {
+      if (gameFilterMode !== 'all' && g.timeClass !== gameFilterMode) return false;
+      if (gameFilterOutcome !== 'all' && g.outcome !== gameFilterOutcome) return false;
+      if (needle) {
+        const hay = `${g.opponentUsername} ${g.openingName} ${g.eco} ${g.terminationLabel}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [report, gameFilterMode, gameFilterOutcome, gameSearchText]);
+
+  const scannableLossCount = useMemo(() => {
+    if (!report) return 0;
+    return report.last30Days.games.filter((g) => g.outcome === 'loss' && Boolean(g.pgn)).length;
+  }, [report]);
+
+  const availableTrendModes = useMemo(() => {
+    if (!report) return [];
+    return (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[]).filter((tc) =>
+      Boolean(report.last30Days.trendsByTimeClass[tc])
+    );
+  }, [report]);
+
+  const activeTrend = report?.last30Days.trendsByTimeClass[selectedTrendMode] ?? null;
+
+  const severityStyles: Record<
+    WeaknessFinding['severity'],
+    { border: string; badge: string; icon: React.ReactNode; label: string }
+  > = {
+    high: {
+      border: 'border-rose-500/40 bg-rose-500/5',
+      badge: 'bg-rose-500/20 text-rose-200 border-rose-500/40',
+      icon: <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />,
+      label: 'Prioritas Tinggi',
+    },
+    medium: {
+      border: 'border-amber-500/35 bg-amber-500/5',
+      badge: 'bg-amber-500/20 text-amber-200 border-amber-500/40',
+      icon: <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />,
+      label: 'Perlu Diperhatikan',
+    },
+    info: {
+      border: 'border-sky-500/35 bg-sky-500/5',
+      badge: 'bg-sky-500/20 text-sky-200 border-sky-500/40',
+      icon: <Info className="w-4 h-4 text-sky-400 shrink-0" />,
+      label: 'Catatan Profil',
+    },
+  };
+
+  return (
+    <div className="space-y-5 print-report">
+      {/* Search Hero Panel (Hidden in Print) */}
+      <div className="no-print ui-surface border rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
+              <Radar className="w-3.5 h-3.5" />
+              Scouting Lawan Chess.com
+            </div>
+            <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5">
+              Identifikasi Profil, Tren 30 Hari, Repertoar & Kelemahan Pemain
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              Masukkan username atau tautan profil Chess.com untuk mengekstrak data objektif dari PubAPI, analisis deterministik, dan laporan persiapan AI Gemini.
+            </p>
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleScout();
+          }}
+          className="flex flex-col sm:flex-row gap-2.5"
+        >
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Contoh: https://www.chess.com/member/thegreattomo atau TheGreatTomo"
+              disabled={loading}
+              className="w-full rounded-xl ui-surface-deep border border-slate-700 pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none disabled:opacity-60"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={loading || !query.trim()}
+            className="px-5 py-2.5 rounded-xl btn-accent text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-45 shrink-0"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Memindai...
+              </>
+            ) : (
+              <>
+                <Radar className="w-4 h-4" />
+                Scout Akun
+              </>
+            )}
+          </button>
+        </form>
+
+        {/* Quick Examples & Recent History */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-500 font-medium">Coba cepat:</span>
+          {EXAMPLE_ACCOUNTS.map((name) => (
+            <button
+              key={name}
+              type="button"
+              disabled={loading}
+              onClick={() => void handleScout(name)}
+              className="px-2.5 py-1 rounded-lg ui-surface-deep border border-slate-800 hover:border-accent text-slate-300 hover:text-white font-mono transition-colors disabled:opacity-50"
+            >
+              {name}
+            </button>
+          ))}
+          {recentUsers.filter((u) => !EXAMPLE_ACCOUNTS.some((e) => e.toLowerCase() === u.toLowerCase())).length >
+            0 && (
+            <>
+              <span className="text-slate-700">|</span>
+              <span className="text-slate-500 font-medium">Terakhir:</span>
+              {recentUsers
+                .filter((u) => !EXAMPLE_ACCOUNTS.some((e) => e.toLowerCase() === u.toLowerCase()))
+                .slice(0, 4)
+                .map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleScout(u)}
+                    className="px-2.5 py-1 rounded-lg bg-accent-soft border border-accent text-accent-light hover:text-white font-mono transition-colors disabled:opacity-50"
+                  >
+                    {u}
+                  </button>
+                ))}
+            </>
+          )}
+        </div>
+
+        {/* Loading Stage Bar */}
+        {loading && (
+          <div className="rounded-xl bg-accent-soft border border-accent px-4 py-3 flex items-center gap-3 text-xs text-slate-100">
+            <Loader2 className="w-4 h-4 animate-spin text-accent shrink-0" />
+            <span>{loadingStage || 'Mengambil data dari Chess.com...'}</span>
+          </div>
+        )}
+
+        {/* Error Box */}
+        {error && (
+          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-rose-200">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Empty State before first search */}
+      {!report && !loading && (
+        <div className="no-print ui-surface border rounded-2xl p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-accent-soft border border-accent mx-auto flex items-center justify-center text-accent">
+            <Target className="w-6 h-6" />
+          </div>
+          <div className="max-w-lg mx-auto space-y-1.5">
+            <h3 className="text-base font-bold text-white">Siap Memetakan Lawan dari Chess.com</h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Tempel tautan seperti <code className="text-accent-light">https://www.chess.com/member/thegreattomo</code> atau langsung ketik username-nya. Sistem akan menganalisis rating, liga, umur akun, tren 30 hari, opening favorit Putih/Hitam, pola kelemahan, lalu merangkumnya dengan Gemini API dan siap diekspor ke PDF atau Markdown.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto pt-2 text-left text-xs">
+            <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+              <div className="font-bold text-slate-200 mb-1">1. Data Deterministik</div>
+              <p className="text-slate-400">
+                Langsung dari PubAPI Chess.com tanpa backend, dilengkapi cache 15 menit agar aman dari rate limit.
+              </p>
+            </div>
+            <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+              <div className="font-bold text-slate-200 mb-1">2. AI Anti-Halusinasi</div>
+              <p className="text-slate-400">
+                Gemini hanya merangkum angka terverifikasi dan hasil scan Stockfish WASM opsional.
+              </p>
+            </div>
+            <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+              <div className="font-bold text-slate-200 mb-1">3. Ekspor Dossier</div>
+              <p className="text-slate-400">
+                Unduh laporan lengkap berformat Markdown (.md) atau cetak langsung sebagai PDF bersih.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* FULL SCOUTING REPORT DASHBOARD                                    */}
+      {/* ================================================================= */}
+      {report && (
+        <div className="space-y-5">
+          {/* Print-only Header Banner */}
+          <div className="hidden print-only border-b-2 border-slate-900 pb-2 mb-4">
+            <div className="text-xs uppercase tracking-wider text-slate-600 font-bold">
+              Karsa Catur · Laporan Scouting Chess.com
+            </div>
+            <div className="text-xl font-extrabold text-slate-950">
+              {report.profile.title ? `[${report.profile.title}] ` : ''}
+              {report.profile.displayUsername}
+            </div>
+            <div className="text-xs text-slate-600">
+              {report.profile.profileUrl} · Diambil:{' '}
+              {new Date(report.fetchedAtIso).toLocaleString('id-ID')}
+            </div>
+          </div>
+
+          {/* Export & Refresh Action Bar (Hidden in Print) */}
+          <div className="no-print flex flex-wrap items-center justify-between gap-2.5 px-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg ui-surface border text-slate-300">
+                <Clock className="w-3.5 h-3.5 text-accent" />
+                {report.fromCache ? 'Dari cache lokal (maks 15 mnt)' : 'Data terbaru dari Chess.com'}
+              </span>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleScout(report.profile.username, true)}
+                className="px-2.5 py-1 rounded-lg ui-surface hover:border-accent border text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                Muat Ulang
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyMarkdown()}
+                className="px-3 py-1.5 rounded-xl ui-surface hover:border-accent border text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+              >
+                {copiedMd ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    Tersalin
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Salin MD
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadMarkdown}
+                className="px-3 py-1.5 rounded-xl ui-surface hover:border-accent border text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5 text-accent" />
+                Unduh .md
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                className="px-3.5 py-1.5 rounded-xl btn-accent text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Ekspor PDF
+              </button>
+            </div>
+          </div>
+
+          {/* 1. PROFILE BANNER CARD */}
+          <div className="ui-surface border rounded-2xl p-5 print-card">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                {report.profile.avatar && !avatarFailed ? (
+                  <img
+                    src={report.profile.avatar}
+                    alt={report.profile.displayUsername}
+                    onError={() => setAvatarFailed(true)}
+                    className="w-16 h-16 rounded-2xl object-cover border border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-2xl ui-brand-badge flex items-center justify-center text-white text-xl font-extrabold shrink-0">
+                    {report.profile.displayUsername.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {report.profile.title && (
+                      <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-xs font-extrabold tracking-wide">
+                        {report.profile.title}
+                      </span>
+                    )}
+                    <h2 className="text-xl font-extrabold text-white truncate">
+                      {report.profile.displayUsername}
+                    </h2>
+                    {report.profile.countryCode && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md ui-surface-deep border border-slate-700 text-slate-300">
+                        <Globe2 className="w-3 h-3 text-accent" />
+                        {report.profile.countryCode}
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                        report.profile.league
+                          ? LEAGUE_BADGE_STYLES[report.profile.league] ??
+                            'bg-accent-soft border-accent text-accent-light'
+                          : 'bg-slate-800 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      <Trophy className="w-3 h-3" />
+                      {report.profile.league ? `Liga ${report.profile.league}` : 'Tanpa Liga Aktif'}
+                    </span>
+                  </div>
+
+                  {report.profile.name && (
+                    <div className="text-xs text-slate-300 font-medium">{report.profile.name}</div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5 text-accent" />
+                      Umur akun: <strong className="text-slate-200">{report.profile.accountAgeLabel}</strong>{' '}
+                      (sejak {formatDateShort(report.profile.joinedUnix)})
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Users className="w-3.5 h-3.5" />
+                      {report.profile.followers.toLocaleString('id-ID')} pengikut
+                    </span>
+                    {report.profile.lastOnlineUnix && (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        Aktif: {formatDateTimeShort(report.profile.lastOnlineUnix)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="no-print flex items-center gap-2 shrink-0">
+                <a
+                  href={report.profile.profileUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+                >
+                  Buka di Chess.com
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          </div>
+
+          {/* 2. ALL-TIME RATING CARDS */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            {(['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[]).map((tc) => {
+              const st = report.allTimeStats[tc];
+              const tr = report.last30Days.trendsByTimeClass[tc];
+              return (
+                <div key={tc} className="ui-surface border rounded-2xl p-3.5 space-y-2 print-card">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      {TIME_CLASS_LABELS[tc]}
+                    </span>
+                    {tr && (
+                      <span
+                        className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                          tr.ratingDelta >= 0
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        30h: {tr.ratingDelta >= 0 ? `+${tr.ratingDelta}` : tr.ratingDelta}
+                      </span>
+                    )}
+                  </div>
+
+                  {st ? (
+                    <>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-2xl font-extrabold font-mono text-white">
+                          {st.currentRating}
+                        </span>
+                        {st.bestRating && (
+                          <span className="text-[11px] font-mono text-slate-400">
+                            Puncak {st.bestRating}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400">
+                        <span className="text-emerald-300">{st.win}M</span> ·{' '}
+                        <span className="text-amber-300">{st.draw}S</span> ·{' '}
+                        <span className="text-rose-300">{st.loss}K</span> ({st.winRate}% WR)
+                      </div>
+                    </>
+                  ) : (
+                    <div className="py-2 text-xs text-slate-500">Belum ada rating</div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Tactics / Puzzle Card */}
+            <div className="ui-surface border rounded-2xl p-3.5 space-y-2 col-span-2 lg:col-span-1 print-card">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Award className="w-3.5 h-3.5 text-amber-400" />
+                Taktik / Puzzle
+              </div>
+              <div className="text-2xl font-extrabold font-mono text-white">
+                {report.tacticsHighest ?? '-'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {report.puzzleRushBest
+                  ? `Puzzle Rush terbaik: ${report.puzzleRushBest}`
+                  : 'Rating taktik tertinggi'}
+              </div>
+            </div>
+          </div>
+
+          {/* 3. AI SCOUTING BRIEF (GEMINI API + DETERMINISTIC FALLBACK) */}
+          <div className="ui-surface border border-accent rounded-2xl p-5 space-y-3.5 print-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-accent-soft border border-accent flex items-center justify-center text-accent">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-white">
+                    Analisis Pelatih AI Scouting
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {aiAnalysis && aiModelUsed
+                      ? `Disusun oleh ${MODEL_LABELS[aiModelUsed]} berdasarkan data terverifikasi Chess.com${
+                          sfScan ? ' + Stockfish WASM' : ''
+                        }`
+                      : geminiApiKey.trim()
+                      ? `Menggunakan ${MODEL_LABELS[geminiModel]} (tercatat otomatis di pelacak token)`
+                      : 'Ringkasan deterministik aktif (pasang API Key Gemini untuk analisis strategis AI)'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="no-print flex items-center gap-2">
+                {geminiApiKey.trim() ? (
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    onClick={() => void runGeminiAnalysis(report, activeRunIdRef.current, sfScan)}
+                    className="px-3 py-1.5 rounded-xl btn-accent-soft border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} />
+                    {aiAnalysis ? 'Analisis Ulang AI' : 'Jalankan Analisis AI'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="px-3 py-1.5 rounded-xl btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    Pasang API Key Gemini
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {aiLoading && (
+              <div className="rounded-xl ui-surface-deep border border-slate-800 p-4 flex items-center gap-3 text-xs text-slate-300">
+                <Loader2 className="w-4 h-4 animate-spin text-accent shrink-0" />
+                <span>
+                  {MODEL_LABELS[geminiModel]} sedang menyusun laporan scouting dari data statistik terverifikasi...
+                </span>
+              </div>
+            )}
+
+            {aiError && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{aiError}</span>
+              </div>
+            )}
+
+            {!aiLoading && aiAnalysis ? (
+              <div className="rounded-xl ui-surface-deep border border-slate-800 p-4">
+                <SafeMarkdownReport content={aiAnalysis} />
+              </div>
+            ) : (
+              !aiLoading && (
+                <div className="rounded-xl ui-surface-deep border border-slate-800 p-4 space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Ringkasan Deterministik
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                    {report.deterministicBrief}
+                  </p>
+                </div>
+              )
+            )}
+          </div>
+
+          {/* 4. 30-DAY ACTIVITY, RATING TREND & BEHAVIOR METRICS */}
+          <div className="ui-surface border rounded-2xl p-5 space-y-4 print-card">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Performa & Tren 30 Hari Terakhir
+                </h3>
+                <p className="text-xs text-slate-400">
+                  {report.last30Days.totalGames} partai catur standar
+                  {report.last30Days.excludedVariantGames > 0
+                    ? ` (${report.last30Days.excludedVariantGames} partai varian non-standar dikecualikan)`
+                    : ''}
+                </p>
+              </div>
+
+              {availableTrendModes.length > 0 && (
+                <div className="no-print inline-flex rounded-xl ui-surface-deep border border-slate-800 p-1 gap-1">
+                  {availableTrendModes.map((tc) => {
+                    const tr = report.last30Days.trendsByTimeClass[tc]!;
+                    return (
+                      <button
+                        key={tc}
+                        type="button"
+                        onClick={() => setSelectedTrendMode(tc)}
+                        className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                          selectedTrendMode === tc
+                            ? 'btn-accent shadow'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {TIME_CLASS_LABELS[tc]}{' '}
+                        <span className="font-mono opacity-80">({tr.gamesCount})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {report.last30Days.totalGames === 0 ? (
+              <div className="rounded-xl ui-surface-deep border border-slate-800 p-6 text-center text-xs text-slate-400">
+                Tidak ada partai standar dalam 30 hari terakhir untuk akun ini.
+              </div>
+            ) : (
+              <>
+                {/* 30-Day KPI Strip */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+                    <div className="text-[11px] text-slate-400">Rekor 30 Hari</div>
+                    <div className="text-lg font-extrabold font-mono text-white mt-0.5">
+                      {report.last30Days.winRate}% WR
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400">
+                      <span className="text-emerald-300">{report.last30Days.wins}M</span> ·{' '}
+                      <span className="text-amber-300">{report.last30Days.draws}S</span> ·{' '}
+                      <span className="text-rose-300">{report.last30Days.losses}K</span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+                    <div className="text-[11px] text-slate-400">Putih vs Hitam</div>
+                    <div className="text-lg font-extrabold font-mono text-white mt-0.5">
+                      {report.last30Days.whiteStats.winRate}% / {report.last30Days.blackStats.winRate}%
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Putih ({report.last30Days.whiteStats.games}) · Hitam (
+                      {report.last30Days.blackStats.games})
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+                    <div className="text-[11px] text-slate-400">Panjang Partai Rata-Rata</div>
+                    <div className="text-lg font-extrabold font-mono text-white mt-0.5">
+                      {report.last30Days.avgMovesAll} langkah
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Menang {report.last30Days.avgMovesOnWin} · Kalah{' '}
+                      {report.last30Days.avgMovesOnLoss}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
+                    <div className="text-[11px] text-slate-400">
+                      {report.last30Days.avgAccuracy !== null
+                        ? 'Akurasi Chess.com'
+                        : 'Streak & Tilt'}
+                    </div>
+                    {report.last30Days.avgAccuracy !== null ? (
+                      <>
+                        <div className="text-lg font-extrabold font-mono text-accent mt-0.5">
+                          {report.last30Days.avgAccuracy}%
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Dari {report.last30Days.accuracySampleCount} game tereview
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-lg font-extrabold font-mono text-white mt-0.5">
+                          {report.last30Days.longestWinStreak}M / {report.last30Days.longestLossStreak}K
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Sesi tilt terdeteksi: {report.last30Days.tiltClusters}x
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Rating Trend Chart */}
+                {activeTrend && <RatingTrendChart trend={activeTrend} />}
+
+                {/* Termination Breakdown + Streak/Matchup Summary */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3.5 space-y-2">
+                    <div className="text-xs font-bold text-slate-200">
+                      Penyebab Kekalahan ({report.last30Days.losses} kekalahan)
+                    </div>
+                    {report.last30Days.losses === 0 ? (
+                      <p className="text-xs text-slate-500">Belum ada kekalahan dalam 30 hari terakhir.</p>
+                    ) : (
+                      <div className="space-y-1.5 text-xs">
+                        {(
+                          [
+                            ['Skakmat', report.last30Days.lossBreakdown.checkmate, 'bg-rose-500'],
+                            ['Menyerah', report.last30Days.lossBreakdown.resigned, 'bg-orange-400'],
+                            ['Habis Waktu', report.last30Days.lossBreakdown.timeout, 'bg-amber-400'],
+                            [
+                              'Ditinggalkan / Lainnya',
+                              report.last30Days.lossBreakdown.abandoned +
+                                report.last30Days.lossBreakdown.other,
+                              'bg-slate-500',
+                            ],
+                          ] as const
+                        ).map(([label, count, barCls]) => {
+                          const pct = Math.round((count / report.last30Days.losses) * 100);
+                          return (
+                            <div key={label} className="space-y-0.5">
+                              <div className="flex justify-between text-[11px]">
+                                <span className="text-slate-300">{label}</span>
+                                <span className="font-mono text-slate-400">
+                                  {count} ({pct}%)
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div style={{ width: `${pct}%` }} className={`h-full ${barCls}`} />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3.5 space-y-2 text-xs">
+                    <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Flame className="w-3.5 h-3.5 text-amber-400" />
+                      Konsistensi, Matchup & Psikologi
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Streak Menang / Kalah</div>
+                        <div className="font-mono font-bold text-slate-100 mt-0.5">
+                          <span className="text-emerald-300">{report.last30Days.longestWinStreak}x</span> /{' '}
+                          <span className="text-rose-300">{report.last30Days.longestLossStreak}x</span>
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Indikasi Sesi Tilt</div>
+                        <div className="font-mono font-bold text-slate-100 mt-0.5">
+                          {report.last30Days.tiltClusters} sesi
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Vs Lawan &gt;= +50 Elo</div>
+                        <div className="font-mono font-bold text-slate-100 mt-0.5">
+                          {report.last30Days.vsHigherRated.games > 0
+                            ? `${report.last30Days.vsHigherRated.winRate}% (${report.last30Days.vsHigherRated.games})`
+                            : '-'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-slate-900/70 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Vs Lawan &lt;= -50 Elo</div>
+                        <div className="font-mono font-bold text-slate-100 mt-0.5">
+                          {report.last30Days.vsLowerRated.games > 0
+                            ? `${report.last30Days.vsLowerRated.winRate}% (${report.last30Days.vsLowerRated.games})`
+                            : '-'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* 5. WEAKNESS DETECTOR + OPTIONAL STOCKFISH WASM PHASE SCANNER */}
+          <div className="ui-surface border rounded-2xl p-5 space-y-4 print-card">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Target className="w-4 h-4 text-rose-400" />
+                  Kelemahan Pemain & Celah Terdeteksi
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Dihitung deterministik dari pola kekalahan, waktu, pembukaan, dan gap rating.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {report.weaknesses.map((w) => {
+                const style = severityStyles[w.severity];
+                return (
+                  <div
+                    key={w.id}
+                    className={`rounded-xl border p-3.5 space-y-2 ${style.border}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        {style.icon}
+                        <h4 className="text-xs sm:text-sm font-bold text-white leading-snug">
+                          {w.title}
+                        </h4>
+                      </div>
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0 ${style.badge}`}
+                      >
+                        {w.metricBadge}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">{w.evidence}</p>
+                    <div className="text-[11px] text-slate-200 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-2 leading-relaxed">
+                      <strong className="text-accent-light">Antisipasi:</strong> {w.counterTip}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Optional Stockfish WASM Deep Phase Scanner */}
+            {scannableLossCount > 0 && (
+              <div className="rounded-xl ui-surface-deep border border-slate-800 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Cpu className="w-4 h-4 text-accent mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-xs sm:text-sm font-bold text-white">
+                        Scan Fase Blunder dengan Stockfish WASM (Opsional)
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        Menganalisis sampel hingga {Math.min(5, scannableLossCount)} kekalahan terakhir langsung di browser untuk melihat apakah blunder terbanyak muncul di Opening, Middlegame, atau Endgame.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="no-print flex items-center gap-2">
+                    {sfScanning ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelStockfishScan}
+                        className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                        Hentikan Scan
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!engineReady}
+                        onClick={() => void handleRunStockfishScan()}
+                        className="px-3.5 py-1.5 rounded-xl btn-accent-soft border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
+                      >
+                        <Cpu className="w-3.5 h-3.5" />
+                        {sfScan ? 'Scan Ulang Stockfish' : `Scan ${Math.min(5, scannableLossCount)} Kekalahan`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {sfScanning && sfProgress && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-300 font-mono">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        Partai {sfProgress.gameIndex}/{sfProgress.totalGames} (vs {sfProgress.opponent}) · Langkah {sfProgress.moveIndex}/{sfProgress.totalMovesInGame}
+                      </span>
+                      <span>
+                        {Math.round(
+                          (((sfProgress.gameIndex - 1) +
+                            sfProgress.moveIndex / Math.max(1, sfProgress.totalMovesInGame)) /
+                            sfProgress.totalGames) *
+                            100
+                        )}
+                        %
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400 transition-all duration-150"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (((sfProgress.gameIndex - 1) +
+                                sfProgress.moveIndex / Math.max(1, sfProgress.totalMovesInGame)) /
+                                sfProgress.totalGames) *
+                                100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {sfError && (
+                  <div className="text-xs text-amber-300">{sfError}</div>
+                )}
+
+                {sfScan && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-300">
+                        Selesai memindai <strong className="text-white">{sfScan.gamesScanned} partai</strong> ({sfScan.movesAnalyzed} langkah pemain) · Estimasi akurasi sampel:{' '}
+                        <strong className="font-mono text-accent">{sfScan.overallAccuracy}%</strong>
+                      </span>
+                      {geminiApiKey.trim() && (
+                        <button
+                          type="button"
+                          disabled={aiLoading}
+                          onClick={() =>
+                            void runGeminiAnalysis(report, activeRunIdRef.current, sfScan)
+                          }
+                          className="no-print px-3 py-1 rounded-lg btn-accent text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          Perbarui Analisis AI dengan Data Stockfish
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          ['opening', 'Opening'],
+                          ['middlegame', 'Middlegame'],
+                          ['endgame', 'Endgame'],
+                        ] as const
+                      ).map(([phaseKey, phaseLabel]) => {
+                        const p = sfScan.byPhase[phaseKey];
+                        const isWeakest = sfScan.weakestPhase === phaseKey;
+                        return (
+                          <div
+                            key={phaseKey}
+                            className={`rounded-xl border p-3 space-y-1 ${
+                              isWeakest
+                                ? 'border-rose-500/45 bg-rose-500/10'
+                                : 'border-slate-800 bg-slate-900/60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-white">{phaseLabel}</span>
+                              {isWeakest && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 border border-rose-500/40">
+                                  Fase Terlemah
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-300">
+                              Blunder <strong className="text-rose-300">{p.blunders}</strong> · Mistake{' '}
+                              <strong className="text-orange-300">{p.mistakes}</strong> · Inacc{' '}
+                              <strong className="text-yellow-300">{p.inaccuracies}</strong>
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400">
+                              {p.moves} langkah · Avg loss: {p.avgWinProbLoss}% WinProb
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 6. FAVORITE OPENINGS (WHITE vs BLACK) */}
+          {report.last30Days.totalGames > 0 && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <OpeningListCard
+                title="Opening Favorit sebagai Putih"
+                sideLabel="Putih"
+                openings={report.last30Days.whiteOpenings}
+              />
+              <OpeningListCard
+                title="Opening Favorit sebagai Hitam"
+                sideLabel="Hitam"
+                openings={report.last30Days.blackOpenings}
+              />
+            </div>
+          )}
+
+          {/* 7. RECENT 30-DAY GAMES TABLE */}
+          {report.last30Days.games.length > 0 && (
+            <div className="ui-surface border rounded-2xl overflow-hidden print-card">
+              <div className="px-5 py-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-accent" />
+                    Daftar Game 30 Hari Terakhir ({filteredGames.length})
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Klik tautan untuk membuka notasi dan papan lengkap langsung di Chess.com.
+                  </p>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={gameSearchText}
+                    onChange={(e) => {
+                      setGameSearchText(e.target.value);
+                      setVisibleGamesCount(15);
+                    }}
+                    placeholder="Cari lawan / opening..."
+                    className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-accent focus:outline-none w-44"
+                  />
+                  <select
+                    value={gameFilterMode}
+                    onChange={(e) => {
+                      setGameFilterMode(e.target.value as 'all' | ChessComTimeClass);
+                      setVisibleGamesCount(15);
+                    }}
+                    className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 focus:border-accent focus:outline-none"
+                  >
+                    <option value="all">Semua Mode</option>
+                    <option value="rapid">Rapid</option>
+                    <option value="blitz">Blitz</option>
+                    <option value="bullet">Bullet</option>
+                    <option value="daily">Daily</option>
+                  </select>
+                  <select
+                    value={gameFilterOutcome}
+                    onChange={(e) => {
+                      setGameFilterOutcome(e.target.value as 'all' | GameOutcome);
+                      setVisibleGamesCount(15);
+                    }}
+                    className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100 focus:border-accent focus:outline-none"
+                  >
+                    <option value="all">Semua Hasil</option>
+                    <option value="win">Menang</option>
+                    <option value="loss">Kalah</option>
+                    <option value="draw">Remis</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="ui-surface-deep text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="px-4 py-2.5">Tanggal</th>
+                      <th className="px-3 py-2.5">Mode</th>
+                      <th className="px-3 py-2.5">Lawan</th>
+                      <th className="px-3 py-2.5">Hasil</th>
+                      <th className="px-3 py-2.5">Pembukaan</th>
+                      <th className="px-3 py-2.5 text-right">Langkah</th>
+                      <th className="px-3 py-2.5 text-right">Akurasi</th>
+                      <th className="px-4 py-2.5 text-right no-print">Link</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {filteredGames.slice(0, visibleGamesCount).map((g) => (
+                      <tr key={g.id} className="hover:bg-slate-800/25 transition-colors">
+                        <td className="px-4 py-2.5 font-mono text-slate-400 whitespace-nowrap">
+                          {formatDateTimeShort(g.endTimeUnix)}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-semibold text-[11px]">
+                            {TIME_CLASS_LABELS[g.timeClass]}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              title={g.playerColor === 'w' ? 'Pemain memegang Putih' : 'Pemain memegang Hitam'}
+                              className={`w-2.5 h-2.5 rounded-xs border shrink-0 ${
+                                g.playerColor === 'w'
+                                  ? 'bg-slate-100 border-slate-400'
+                                  : 'bg-slate-800 border-slate-500'
+                              }`}
+                            />
+                            <span className="font-semibold text-slate-100 truncate max-w-[140px]">
+                              {g.opponentUsername}
+                            </span>
+                            <span className="font-mono text-slate-400 text-[11px]">
+                              ({g.opponentRating})
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-block font-bold px-2 py-0.5 rounded-full text-[11px] border ${
+                              g.outcome === 'win'
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : g.outcome === 'loss'
+                                ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                            }`}
+                          >
+                            {g.outcome === 'win'
+                              ? 'Menang'
+                              : g.outcome === 'loss'
+                              ? 'Kalah'
+                              : 'Remis'}
+                          </span>
+                          <span className="ml-1.5 text-[11px] text-slate-400">
+                            {g.terminationLabel}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 max-w-[230px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[10px] text-accent-light shrink-0">
+                              {g.eco}
+                            </span>
+                            <span className="text-slate-200 truncate">{g.openingName}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-slate-300">
+                          {g.moveCount || '-'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-slate-300">
+                          {g.playerAccuracy !== null ? `${g.playerAccuracy}%` : '-'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right no-print">
+                          <a
+                            href={g.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-accent hover:underline inline-flex items-center gap-1 font-semibold"
+                          >
+                            Buka
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {filteredGames.length > visibleGamesCount && (
+                <div className="no-print px-5 py-3 border-t border-slate-800 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleGamesCount((c) => c + 25)}
+                    className="px-4 py-1.5 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-semibold text-slate-200"
+                  >
+                    Tampilkan 25 Partai Berikutnya ({filteredGames.length - visibleGamesCount} tersisa)
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

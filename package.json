@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "verify:curriculum": "tsx scripts/verify-curriculum.ts",
     "verify:fide": "tsx scripts/verify-fide.ts",
-    "verify:classifier": "tsx scripts/verify-classifier.ts"
+    "verify:classifier": "tsx scripts/verify-classifier.ts",
+    "verify:scouting": "tsx scripts/verify-scouting.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

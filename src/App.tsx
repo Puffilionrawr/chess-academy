@@ -17,6 +17,7 @@ import {
   History,
   Lightbulb,
   Loader2,
+  Radar,
   RefreshCw,
   RotateCcw,
   Scale,
@@ -82,11 +83,12 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { EvalBar } from './components/EvalBar';
 import { OpeningExplorerView } from './components/OpeningExplorerView';
 import { ReviewHistoryView } from './components/ReviewHistoryView';
+import { ScoutingView } from './components/ScoutingView';
 import { SettingsModal } from './components/SettingsModal';
 
 const START_FEN = new Chess().fen();
 
-type NavTab = 'play' | 'academy' | 'explorer' | 'history';
+type NavTab = 'play' | 'academy' | 'explorer' | 'scouting' | 'history';
 
 interface PendingConfirm {
   title: string;
@@ -1439,6 +1441,16 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('scouting')}
+              className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
+                activeTab === 'scouting' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Radar className="w-4 h-4" />
+              <span>Scouting</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('history')}
               className={`px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all ${
                 activeTab === 'history' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
@@ -2057,7 +2069,19 @@ export function App() {
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 4: RIWAYAT & PROGRES                                              */}
+        {/* TAB 4: SCOUTING AKUN CHESS.COM                                        */}
+        {/* ===================================================================== */}
+        {activeTab === 'scouting' && (
+          <ScoutingView
+            geminiApiKey={settings.geminiApiKey}
+            geminiModel={settings.geminiModel}
+            engineReady={engineStatus === 'ready'}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 5: RIWAYAT & PROGRES                                              */}
         {/* ===================================================================== */}
         {activeTab === 'history' && (
           <ReviewHistoryView
