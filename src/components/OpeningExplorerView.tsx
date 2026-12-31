@@ -4,10 +4,12 @@ import {
   AlertCircle,
   BookMarked,
   BookOpen,
+  ChevronDown,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Compass,
   Cpu,
   Globe2,
@@ -15,11 +17,19 @@ import {
   Play,
   RotateCcw,
   Scale,
+  Search,
   Undo2,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
-import { detectOpening, isMoveInOpeningBook } from '../data/openings';
+import {
+  type EcoVolumeFilter,
+  detectOpening,
+  getOpeningBookStats,
+  isMoveInOpeningBook,
+  searchEcoOpenings,
+} from '../data/openings';
 import {
   type ExplorerDatabase,
   type ExplorerMoveStat,
@@ -90,6 +100,16 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const [fenDraft, setFenDraft] = useState('');
   const [fenError, setFenError] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  // Full 3,911-line ECO Catalog search
+  const [catalogExpanded, setCatalogExpanded] = useState(false);
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [catalogVolume, setCatalogVolume] = useState<EcoVolumeFilter>('all');
+  const ecoStats = useMemo(() => getOpeningBookStats(), []);
+  const catalogResults = useMemo(
+    () => searchEcoOpenings(catalogQuery, catalogVolume, 36),
+    [catalogQuery, catalogVolume]
+  );
 
   // Explorer API state
   const [database, setDatabase] = useState<ExplorerDatabase>('masters');
@@ -672,6 +692,149 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             {starter.label}
           </button>
         ))}
+      </div>
+
+      {/* Searchable 3,911-Line ECO Opening Catalog */}
+      <div className="ui-surface border rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-accent shrink-0" />
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+              Katalog Buku Teori ECO ({ecoStats.totalLines.toLocaleString('id-ID')} Jalur •{' '}
+              {ecoStats.uniquePositions.toLocaleString('id-ID')} Posisi)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCatalogExpanded((prev) => !prev)}
+            className="px-2.5 py-1 rounded-lg ui-surface-deep border border-slate-700 hover:border-accent text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1"
+          >
+            {catalogExpanded ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                Ringkas Katalog
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                Jelajahi Katalog
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={catalogQuery}
+              onChange={(e) => {
+                setCatalogQuery(e.target.value);
+                if (e.target.value.trim()) setCatalogExpanded(true);
+              }}
+              placeholder="Cari pembukaan, gambit, kode ECO (mis. Budapest, Bowdler, Najdorf, C62), atau langkah (e4 c5 Bc4)..."
+              className="w-full rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none pl-9 pr-8 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+            />
+            {catalogQuery && (
+              <button
+                type="button"
+                onClick={() => setCatalogQuery('')}
+                aria-label="Hapus pencarian"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'Semua (A-E)' },
+              { id: 'A', label: 'A · Sayap & Inggris' },
+              { id: 'B', label: 'B · Semi-Terbuka' },
+              { id: 'C', label: 'C · 1.e4 e5 & Prancis' },
+              { id: 'D', label: 'D · 1.d4 d5 & Slavia' },
+              { id: 'E', label: 'E · India & Catalan' },
+            ] as { id: EcoVolumeFilter; label: string }[]
+          ).map((vol) => (
+            <button
+              key={vol.id}
+              type="button"
+              onClick={() => {
+                setCatalogVolume(vol.id);
+                if (vol.id !== 'all') setCatalogExpanded(true);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                catalogVolume === vol.id
+                  ? 'btn-accent border-transparent'
+                  : 'ui-surface-deep border-slate-800 text-slate-300 hover:border-accent'
+              }`}
+            >
+              {vol.label}
+            </button>
+          ))}
+        </div>
+
+        {catalogExpanded && (
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>
+                Menampilkan <strong className="text-slate-200">{catalogResults.length}</strong> jalur
+                {catalogQuery.trim() ? ` untuk "${catalogQuery.trim()}"` : ' teratas'} (klik kartu untuk memuat langsung ke papan)
+              </span>
+              {(catalogQuery || catalogVolume !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCatalogQuery('');
+                    setCatalogVolume('all');
+                  }}
+                  className="text-accent hover:underline font-semibold"
+                >
+                  Reset Filter
+                </button>
+              )}
+            </div>
+
+            {catalogResults.length === 0 ? (
+              <div className="rounded-xl ui-surface-deep border border-slate-800 px-4 py-6 text-center text-xs text-slate-400">
+                Tidak ada pembukaan ECO yang cocok dengan kata kunci tersebut. Coba nama Inggris/Indonesia, kode ECO (A00-E99), atau notasi SAN.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[300px] overflow-y-auto pr-1">
+                {catalogResults.map((entry) => (
+                  <button
+                    key={`${entry.eco}-${entry.moves}`}
+                    type="button"
+                    onClick={() => loadStarterLine(entry.moves.split(' '))}
+                    className="text-left rounded-xl ui-surface-deep border border-slate-800 hover:border-accent px-3 py-2.5 transition-colors space-y-1 group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent-soft border border-accent text-accent-light">
+                        {entry.eco}
+                      </span>
+                      <span className="text-[10px] font-semibold text-accent opacity-80 group-hover:opacity-100">
+                        Muat ke Papan →
+                      </span>
+                    </div>
+                    <div className="text-xs font-bold text-white leading-snug line-clamp-1">
+                      {entry.indonesianName}
+                    </div>
+                    {entry.indonesianName !== entry.name && (
+                      <div className="text-[10px] text-slate-400 line-clamp-1">{entry.name}</div>
+                    )}
+                    <div className="font-mono text-[10px] text-slate-300 bg-slate-950/60 rounded px-2 py-1 truncate">
+                      {entry.moves}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Dual-Side Accuracy Summary Strip (#5) */}

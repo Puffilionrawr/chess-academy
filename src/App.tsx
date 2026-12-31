@@ -145,6 +145,8 @@ export function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [liveAnalysis, setLiveAnalysis] = useState<EngineAnalysis | null>(null);
   const [showHintArrow, setShowHintArrow] = useState(false);
+  const [hintLoading, setHintLoading] = useState(false);
+  const [hintError, setHintError] = useState<string | null>(null);
 
   // Premove queue (#1) & Confirmation modal (#8)
   const [queuedPremove, setQueuedPremove] = useState<PremoveAction | null>(null);
@@ -277,6 +279,17 @@ export function App() {
   const currentLiveFen = moves.length > 0 ? moves[moves.length - 1].fenAfter : START_FEN;
   const displayedFen = viewPly === 0 ? START_FEN : moves[viewPly - 1]?.fenAfter ?? currentLiveFen;
   const isViewingLatest = viewPly === moves.length;
+  const displayedFenRef = useRef<string>(START_FEN);
+
+  useEffect(() => {
+    displayedFenRef.current = displayedFen;
+    setShowHintArrow(false);
+    setHintError(null);
+    const cached = preMoveAnalysisCacheRef.current.get(displayedFen);
+    if (cached) {
+      setLiveAnalysis(cached);
+    }
+  }, [displayedFen]);
 
   const displayedChess = useMemo(() => {
     try {
@@ -315,11 +328,14 @@ export function App() {
   }, [moves, focusedMovePly]);
 
   const evalBarScore: EngineScore = useMemo(() => {
+    if (showHintArrow && liveAnalysis?.fen === displayedFen) {
+      return liveAnalysis.score;
+    }
     if (viewPly === 0) return { cp: 20, mate: null };
     const m = moves[viewPly - 1];
     if (m) return m.evalAfter;
     return liveAnalysis?.score ?? { cp: 0, mate: null };
-  }, [viewPly, moves, liveAnalysis]);
+  }, [showHintArrow, liveAnalysis, displayedFen, viewPly, moves]);
 
   const playerStats = useMemo(() => {
     const counts = emptyClassificationCounts();
@@ -1257,18 +1273,74 @@ export function App() {
 
   const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
   const hideCoachVisuals = settings.coachMode === 'exam' && !isReviewMode;
+  const isReviewContext = isReviewMode || !isViewingLatest || Boolean(gameOverState);
+
+  const handleRequestBestMoveHint = useCallback(async () => {
+    if (hideCoachVisuals || engineStatus !== 'ready') return;
+    if (showHintArrow && liveAnalysis?.fen === displayedFen) {
+      setShowHintArrow(false);
+      return;
+    }
+
+    const cached = preMoveAnalysisCacheRef.current.get(displayedFen);
+    if (cached && cached.lines.length > 0) {
+      setLiveAnalysis(cached);
+      setHintError(null);
+      setShowHintArrow(true);
+      return;
+    }
+
+    if (displayedChess.isGameOver()) {
+      setHintError('Posisi ini sudah berakhir (skakmat atau remis), tidak ada langkah legal.');
+      setShowHintArrow(true);
+      return;
+    }
+
+    const targetFen = displayedFen;
+    setShowHintArrow(true);
+    setHintLoading(true);
+    setHintError(null);
+    try {
+      const result = await stockfishService.analyzePosition(targetFen, {
+        depth: 14,
+        multiPv: 3,
+        moveTimeMs: 700,
+      });
+      preMoveAnalysisCacheRef.current.set(targetFen, result);
+      if (displayedFenRef.current === targetFen) {
+        setLiveAnalysis(result);
+      }
+    } catch (err) {
+      if (displayedFenRef.current === targetFen) {
+        setHintError(
+          err instanceof Error ? err.message : 'Gagal menghitung langkah terbaik Stockfish.'
+        );
+      }
+    } finally {
+      setHintLoading(false);
+    }
+  }, [hideCoachVisuals, engineStatus, showHintArrow, liveAnalysis, displayedFen, displayedChess]);
 
   const boardArrows: BoardArrow[] = useMemo(() => {
     if (hideCoachVisuals) return [];
     const arrows: BoardArrow[] = [];
 
-    if (showHintArrow && isViewingLatest && liveAnalysis?.bestMoveUci) {
+    if (showHintArrow && liveAnalysis?.fen === displayedFen && liveAnalysis.bestMoveUci) {
       arrows.push({
         from: liveAnalysis.bestMoveUci.slice(0, 2),
         to: liveAnalysis.bestMoveUci.slice(2, 4),
         color: 'green',
-        opacity: 0.9,
+        opacity: 0.92,
       });
+      const secondUci = liveAnalysis.lines[1]?.pvUci[0];
+      if (secondUci && secondUci !== liveAnalysis.bestMoveUci) {
+        arrows.push({
+          from: secondUci.slice(0, 2),
+          to: secondUci.slice(2, 4),
+          color: 'blue',
+          opacity: 0.55,
+        });
+      }
       return arrows;
     }
 
@@ -1292,7 +1364,7 @@ export function App() {
     }
 
     return arrows;
-  }, [hideCoachVisuals, showHintArrow, isViewingLatest, liveAnalysis, settings.showBestMoveArrow, viewedMove]);
+  }, [hideCoachVisuals, showHintArrow, liveAnalysis, displayedFen, settings.showBestMoveArrow, viewedMove]);
 
   const boardMoveBadge = useMemo(() => {
     if (hideCoachVisuals || !viewedMove || !viewedMove.isPlayerMove) return null;
@@ -1825,21 +1897,26 @@ export function App() {
 
                     <button
                       type="button"
-                      onClick={() => setShowHintArrow((s) => !s)}
+                      onClick={() => void handleRequestBestMoveHint()}
                       disabled={
                         hideCoachVisuals ||
-                        !isViewingLatest ||
-                        Boolean(gameOverState) ||
-                        !liveAnalysis?.bestMoveUci
+                        engineStatus !== 'ready' ||
+                        hintLoading ||
+                        displayedChess.isGameOver()
                       }
+                      title="Minta Stockfish menghitung 3 langkah terbaik pada posisi papan saat ini"
                       className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-35 transition-colors ${
                         showHintArrow
-                          ? 'btn-accent-soft border-accent'
+                          ? 'btn-accent border-transparent shadow'
                           : 'ui-surface hover:border-accent text-amber-300'
                       }`}
                     >
-                      <Lightbulb className="w-3.5 h-3.5" />
-                      Petunjuk
+                      {hintLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Lightbulb className="w-3.5 h-3.5" />
+                      )}
+                      {isReviewContext ? 'Langkah Terbaik' : 'Petunjuk'}
                     </button>
 
                     <button
@@ -1863,6 +1940,63 @@ export function App() {
                     </button>
                   )}
                 </div>
+
+                {/* On-demand Stockfish Top 3 Best Moves Panel (works in Live Play & Review Mode) */}
+                {showHintArrow && !hideCoachVisuals && (
+                  <div className="rounded-xl ui-surface border border-accent p-3.5 space-y-2 max-w-[600px] mx-auto lg:mx-0">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-accent-light inline-flex items-center gap-1.5">
+                        <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+                        Langkah Terbaik Komputer (Giliran{' '}
+                        {displayedChess.turn() === 'w' ? 'Putih' : 'Hitam'})
+                      </span>
+                      {liveAnalysis?.fen === displayedFen && (
+                        <span className="font-mono text-[11px] text-slate-400">
+                          Depth {liveAnalysis.depth} · Panah hijau #1, biru #2
+                        </span>
+                      )}
+                    </div>
+
+                    {hintLoading ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-300 py-1">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        Stockfish sedang menghitung 3 garis terbaik...
+                      </div>
+                    ) : hintError ? (
+                      <p className="text-xs text-amber-300">{hintError}</p>
+                    ) : liveAnalysis?.fen === displayedFen && liveAnalysis.lines.length > 0 ? (
+                      <div className="space-y-1.5 font-mono text-xs">
+                        {liveAnalysis.lines.slice(0, 3).map((line) => (
+                          <div
+                            key={line.multipv}
+                            className={`rounded-lg px-2.5 py-1.5 border flex items-baseline justify-between gap-3 ${
+                              line.multipv === 1
+                                ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+                                : 'ui-surface-deep border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="text-slate-400 mr-2">#{line.multipv}</span>
+                              <strong className={line.multipv === 1 ? 'text-emerald-300' : 'text-sky-300'}>
+                                {line.pvSan[0] ?? '-'}
+                              </strong>{' '}
+                              <span className="text-slate-300">
+                                {line.pvSan.slice(1, 6).join(' ')}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-bold text-white">
+                              {formatEngineScore(line.score)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        Tidak ada variasi langkah legal tersedia.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Post-Game Review Summary & Scrubbable Advantage Chart */}
                 {(isReviewMode || gameOverState) && (

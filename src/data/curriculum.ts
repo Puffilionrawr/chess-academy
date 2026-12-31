@@ -2215,4 +2215,1305 @@ export const ACADEMY_LESSONS: AcademyLesson[] = [
       },
     ],
   },
+  // =========================================================================
+  // EKSPANSI KURIKULUM PEMBUKAAN LENGKAP (ORDERS 25-33)
+  // =========================================================================
+  {
+    id: 'opening-scandinavian',
+    category: 'opening',
+    level: 'Menengah',
+    order: 25,
+    title: 'Pertahanan Skandinavia (1.e4 d5)',
+    subtitle: 'Variasi Mieses-Kotroc 3...Qa5, struktur c6-e6, dan tempo Menteri',
+    estimatedMinutes: 7,
+    summary:
+      'Pertahanan Skandinavia (ECO B01) langsung menantang pion e4 Putih pada langkah pertama. Hitam rela merelakan sedikit tempo pengembangan demi menghancurkan pusat Putih dengan cepat dan membangun benteng pion c6-e6 yang sangat kokoh.',
+    keyPrinciples: [
+      'Setelah 1.e4 d5 2.exd5 Qxd5, Putih wajib memanfaatkan tempo dengan 3.Nc3! lalu merebut pusat dengan 4.d4.',
+      'Untuk Hitam, petak 3...Qa5 (Mieses-Kotroc) atau 3...Qd6 menjaga Menteri tetap aktif sambil menghindari serangan beruntun.',
+      'Keluarkan Gajah terang (Bf5 atau Bg4) SEBELUM mendorong ...e6 agar Gajah c8 tidak terkurung di balik rantai pion.',
+      'Target strategis Hitam jangka panjang adalah memberi tekanan ke pion d4 dan b2 melalui struktur mirip Caro-Kann.',
+    ],
+    commonMistakes: [
+      'Hitam bermain ...e6 terlalu dini sebelum mengeluarkan Gajah c8, menghasilkan Gajah buruk sepanjang partai.',
+      'Hitam memindahkan Menteri berkali-kali secara sia-sia tanpa mengembangkan perwira ringan dan rokade.',
+      'Putih bermain 3.c4? yang tidak memberi tempo pada Menteri dan melemahkan petak d4.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'b',
+    demoSteps: [
+      {
+        uci: 'e2e4',
+        san: 'e4',
+        explanation: 'Putih membuka dengan pion raja untuk menguasai pusat.',
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5',
+        explanation: 'Pertahanan Skandinavia! Hitam langsung menantang pusat e4 sejak langkah 1.',
+        arrows: [{ from: 'd5', to: 'e4', color: 'blue' }],
+      },
+      {
+        uci: 'e4d5',
+        san: 'exd5',
+        explanation: 'Tanggapan paling prinsipil; Putih menerima tantangan pusat.',
+      },
+      {
+        uci: 'd8d5',
+        san: 'Qxd5',
+        explanation: 'Hitam langsung merebut kembali pion pusat (alternatif modern adalah 2...Nf6).',
+      },
+      {
+        uci: 'b1c3',
+        san: 'Nc3!',
+        explanation: 'Putih berkembang dengan tempo, mengusir Menteri Hitam dari pusat.',
+        arrows: [{ from: 'c3', to: 'd5', color: 'green' }],
+      },
+      {
+        uci: 'd5a5',
+        san: 'Qa5',
+        explanation: 'Variasi Mieses-Kotroc: Menteri mundur ke petak aman sambil tetap mengikat Kuda c3 secara tidak langsung.',
+      },
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih mendirikan pusat pion dan membuka diagonal Gajah gelap c1.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Pengembangan alami yang mengontrol e4 dan d5.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Putih menjaga d4 dan menyiapkan rokade pendek.',
+      },
+      {
+        uci: 'c7c6',
+        san: 'c6',
+        explanation: 'Membuka jalan pulang untuk Menteri ke c7 sekaligus menahan loncatan Nd5 atau Nb5.',
+      },
+      {
+        uci: 'f1c4',
+        san: 'Bc4',
+        explanation: 'Gajah Putih menargetkan diagonal a2-g8 menuju f7.',
+      },
+      {
+        uci: 'c8f5',
+        san: 'Bf5!',
+        explanation: 'Langkah kunci Skandinavia: Gajah terang keluar LEBIH DULU ke f5 sebelum ...e6 dimainkan!',
+        arrows: [{ from: 'c8', to: 'f5', color: 'green' }],
+      },
+      {
+        uci: 'c1d2',
+        san: 'Bd2',
+        explanation: 'Putih bersiap membuka ancaman taktis pada Menteri a5 (misalnya Nd5!).',
+      },
+      {
+        uci: 'e7e6',
+        san: 'e6',
+        explanation: 'Barulah sekarang Hitam menutup diagonal c4 dengan ...e6, menciptakan struktur c6-e6 yang sangat tangguh.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-scandi-tempo-development',
+        title: 'Hukum Menteri Dini dengan Tempo',
+        prompt:
+          'Hitam baru saja merebut pion dengan 2...Qxd5. Kembangkan perwira Putih dengan tempo mengusir Menteri, lalu segera kuasai pusat!',
+        fen: 'rnb1kbnr/ppp1pppp/8/3q4/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3',
+        playerColor: 'w',
+        solutionUci: ['b1c3', 'd5a5', 'd2d4'],
+        hint: 'Serang Menteri d5 sambil mengembangkan Kuda sayap menteri, lalu dorong pion d ke pusat.',
+        successExplanation:
+          'Tepat! 3.Nc3! Qa5 4.d4 memberi Putih keunggulan ruang pusat dan tempo pengembangan gratis.',
+        arrowsOnHint: [
+          { from: 'b1', to: 'c3', color: 'green' },
+          { from: 'd2', to: 'd4', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-scandi-black-bf5',
+        title: 'Bebaskan Gajah Sebelum Mendorong e6',
+        prompt:
+          'Putih baru saja bermain 6.Bc4. Jangan langsung mengunci Gajah terangmu dengan 6...e6! Keluarkan Gajah c8 terlebih dahulu ke petak aktif, lalu baru kokohkan pusat dengan ...e6.',
+        fen: 'rnb1kb1r/pp2pppp/2p2n2/q7/2BP4/2N2N2/PPP2PPP/R1BQK2R b KQkq - 1 6',
+        playerColor: 'b',
+        solutionUci: ['c8f5', 'c1d2', 'e7e6'],
+        acceptedFirstMovesUci: ['c8f5', 'c8g4'],
+        hint: 'Tempatkan Gajah c8 di f5 (atau g4) di luar rantai pion sebelum menutup diagonal dengan ...e6.',
+        successExplanation:
+          'Sangat rapi! 6...Bf5! 7.Bd2 e6 membebaskan seluruh perwira Hitam dalam struktur Caro-Kann yang solid tanpa Gajah terkurung.',
+        arrowsOnHint: [
+          { from: 'c8', to: 'f5', color: 'green' },
+          { from: 'e7', to: 'e6', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-scotch-petrov-philidor',
+    category: 'opening',
+    level: 'Dasar',
+    order: 26,
+    title: 'Permainan Skotlandia, Petrov & Philidor',
+    subtitle: 'Pertarungan pusat terbuka 1.e4 e5 di luar Italia dan Ruy Lopez',
+    estimatedMinutes: 7,
+    summary:
+      'Selain Italia dan Ruy Lopez, tiga sistem 1.e4 e5 yang paling sering muncul di turnamen dan permainan daring adalah Skotlandia (3.d4), Pertahanan Petrov (2...Nf6), dan Pertahanan Philidor (2...d6). Memahami jebakan simetri di sini langsung menyelamatkan banyak poin.',
+    keyPrinciples: [
+      'Di Permainan Skotlandia (1.e4 e5 2.Nf3 Nc6 3.d4), Putih langsung membuka pusat sejak langkah ke-3 agar permainan bebas dari manuver lambat.',
+      'Di Pertahanan Petrov (2...Nf6), setelah 3.Nxe5 Hitam HARUS mengusir Kuda Putih dengan 3...d6! sebelum mengambil balik e4.',
+      'Meniru secara buta (3...Nxe4??) jatuh ke jebakan klasik 4.Qe2! yang langsung memenangkan Kuda atau Menteri.',
+      'Melawan Philidor (2...d6), Putih segera mendobrak pusat dengan 3.d4 dan menjaga keunggulan ruang serta perwira aktif.',
+    ],
+    commonMistakes: [
+      'Bermain 3...Nxe4?? di Pertahanan Petrov lalu mundur 4...Nf6?? yang langsung kehilangan Menteri karena 5.Nc6+!.',
+      'Di Permainan Skotlandia, Hitam membiarkan 3...exd4 4.Nxd4 tanpa menyerang balik pusat e4 (misal 4...Nf6 atau 4...Bc5).',
+      'Di Philidor, Hitam bermain terlalu pasif sehingga Gajah f8 terhambat pion d6 dan e5.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'e2e4',
+        san: 'e4',
+        explanation: 'Putih membuka pusat raja.',
+      },
+      {
+        uci: 'e7e5',
+        san: 'e5',
+        explanation: 'Hitam menjawab secara simetris.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Menyerang pion e5 sambil berkembang.',
+      },
+      {
+        uci: 'b8c6',
+        san: 'Nc6',
+        explanation: 'Melindungi pion e5 secara alami.',
+      },
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Permainan Skotlandia (ECO C45)! Putih langsung membongkar pusat tanpa menunggu.',
+        arrows: [{ from: 'd4', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'e5d4',
+        san: 'exd4',
+        explanation: 'Hitam wajib menangkap agar tidak kalah ruang pusat secara cuma-cuma.',
+      },
+      {
+        uci: 'f3d4',
+        san: 'Nxd4',
+        explanation: 'Kuda Putih mendominasi pusat, membuka jalur Menteri dan pion f2-f4.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Variasi Schmidt: Hitam langsung membalas dengan menyerang pion e4.',
+      },
+      {
+        uci: 'd4c6',
+        san: 'Nxc6',
+        explanation: 'Variasi Mieses: Putih menggandakan pion c Hitam sebelum mendorong e5.',
+      },
+      {
+        uci: 'b7c6',
+        san: 'bxc6',
+        explanation: 'Hitam merebut ke arah pusat dan membuka file-b untuk Benteng.',
+      },
+      {
+        uci: 'e4e5',
+        san: 'e5',
+        explanation: 'Putih meraih ruang dan langsung mengusir Kuda f6 dengan tempo.',
+        arrows: [{ from: 'e5', to: 'f6', color: 'green' }],
+      },
+      {
+        uci: 'd8e7',
+        san: 'Qe7',
+        explanation: 'Respon tajam Hitam: mengepin pion e5 terhadap Raja e1!',
+      },
+      {
+        uci: 'd1e2',
+        san: 'Qe2',
+        explanation: 'Putih melepas pin sekaligus mempertahankan pion e5.',
+      },
+      {
+        uci: 'f6d5',
+        san: 'Nd5',
+        explanation: 'Kuda Hitam melompat ke petak pusat aktif; pertempuran tajam di kedua sayap dimulai.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-petrov-symmetry-trap',
+        title: 'Hukum Jebakan Simetri Pertahanan Petrov',
+        prompt:
+          'Hitam baru saja meniru secara buta dengan 3...Nxe4??. Manfaatkan file-e yang terbuka untuk menyerang Kuda e4, dan jika ia mundur, lancarkan skak terbuka yang memenangkan Menteri Hitam!',
+        fen: 'rnbqkb1r/pppp1ppp/8/4N3/4n3/8/PPPP1PPP/RNBQKB1R w KQkq - 0 4',
+        playerColor: 'w',
+        solutionUci: ['d1e2', 'e4f6', 'e5c6'],
+        hint: 'Mainkan Qe2! untuk mengepin dan menyerang Kuda e4. Setelah Kuda mundur ke f6, lompatkan Kudamu ke c6 dengan skak terbuka!',
+        successExplanation:
+          'Telak! 4.Qe2! memaksa Hitam dalam krisis. Setelah 4...Nf6??, 5.Nc6+! memberi skak terbuka oleh Menteri e2 sekaligus menyambar Menteri d8!',
+        arrowsOnHint: [
+          { from: 'd1', to: 'e2', color: 'green' },
+          { from: 'e5', to: 'c6', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-petrov-right-defense',
+        title: 'Urutan Langkah Benar di Pertahanan Petrov',
+        prompt:
+          'Kamu memegang Hitam setelah 1.e4 e5 2.Nf3 Nf6 3.Nxe5. Jangan langsung meniru 3...Nxe4??! Usir Kuda Putih terlebih dahulu, lalu barulah ambil kembali pion e4 dengan aman.',
+        fen: 'rnbqkb1r/pppp1ppp/5n2/4N3/4P3/8/PPPP1PPP/RNBQKB1R b KQkq - 0 3',
+        playerColor: 'b',
+        solutionUci: ['d7d6', 'e5f3', 'f6e4'],
+        hint: 'Dorong pion d untuk mengusir Kuda Putih di e5 terlebih dahulu sebelum memakan pion e4.',
+        successExplanation:
+          'Benar! 3...d6! memaksa 4.Nf3, baru kemudian 4...Nxe4 mengembalikan materi tanpa risiko skak terbuka di file-e.',
+        arrowsOnHint: [
+          { from: 'd7', to: 'd6', color: 'green' },
+          { from: 'f6', to: 'e4', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-kings-gambit-vienna',
+    category: 'opening',
+    level: 'Menengah',
+    order: 27,
+    title: 'Gambit Raja & Permainan Wina',
+    subtitle: 'Membuka file-f dengan f4 dan teknik membalas di pusat dengan ...d5!',
+    estimatedMinutes: 8,
+    summary:
+      'Gambit Raja (1.e4 e5 2.f4) dan Gambit Wina (1.e4 e5 2.Nc3 Nf6 3.f4) adalah senjata agresif klasik yang mengorbankan atau menukar pion sayap demi membuka file-f dan membangun pusat raksasa. Kunci menghadapinya bukan bertahan pasif, melainkan serangan balik tepat waktu di pusat.',
+    keyPrinciples: [
+      'Dorongan f2-f4 bertujuan mengalihkan pion e5 Hitam dan membuka file-f bagi Benteng setelah rokade pendek.',
+      'Di Gambit Wina (1.e4 e5 2.Nc3 Nf6 3.f4), menangkap 3...exf4?? adalah kesalahan serius karena 4.e5! langsung memaksa Kuda f6 pulang ke g8.',
+      'Jawaban paling kuat menghadapi Gambit Wina maupun Gambit Raja adalah prinsip klasik: serang balik di pusat dengan ...d5!.',
+      'Jangan pernah melupakan kelemahan diagonal e1-h4 (ancaman ...Qh4+) ketika pion f2 sudah bergerak!',
+    ],
+    commonMistakes: [
+      'Hitam rakus memakan 3...exf4?? di Gambit Wina dan membiarkan 4.e5! melumpuhkan seluruh sayap raja Hitam.',
+      'Putih mendorong 5.d4?? setelah 4.e5 Ng8 tanpa mencegah 5...Qh4+! yang merusak struktur Raja Putih.',
+      'Hitam mencoba mempertahankan pion gambit ekstra terlalu lama hingga tertinggal 4 tempo pengembangan.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'e2e4',
+        san: 'e4',
+        explanation: 'Putih menempati pusat e4.',
+      },
+      {
+        uci: 'e7e5',
+        san: 'e5',
+        explanation: 'Hitam membalas secara terbuka.',
+      },
+      {
+        uci: 'b1c3',
+        san: 'Nc3',
+        explanation: 'Permainan Wina (ECO C25-C29): menjaga e4 sekaligus menyiapkan dorongan f4 dengan dukungan ekstra.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Tanggapan paling alami Hitam, menyerang e4.',
+      },
+      {
+        uci: 'f2f4',
+        san: 'f4!',
+        explanation: 'Gambit Wina! Mengancam fxe5 diikuti e5 jika Hitam tidak waspada.',
+        arrows: [{ from: 'f4', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5!',
+        explanation: 'Prinsip emas melawan serangan sayap: balas di pusat! (3...exf4?? kalah ruang parah terhadap 4.e5!).',
+        arrows: [{ from: 'd5', to: 'e4', color: 'blue' }],
+      },
+      {
+        uci: 'f4e5',
+        san: 'fxe5',
+        explanation: 'Putih membuka file-f dan menyerang Kuda f6.',
+      },
+      {
+        uci: 'f6e4',
+        san: 'Nxe4',
+        explanation: 'Kuda Hitam melompat aktif ke pusat alih-alih mundur pasif.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Mengembangkan perwira sekaligus menutup ancaman ...Qh4+.',
+      },
+      {
+        uci: 'f8e7',
+        san: 'Be7',
+        explanation: 'Menyiapkan rokade cepat dan mengawal g5/h4.',
+      },
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih memantapkan rantai pusat d4-e5.',
+      },
+      {
+        uci: 'e8g8',
+        san: 'O-O',
+        explanation: 'Hitam mengamankan Raja.',
+      },
+      {
+        uci: 'f1d3',
+        san: 'Bd3',
+        explanation: 'Menantang Kuda kuat Hitam di e4 dan mengarah ke sayap raja.',
+      },
+      {
+        uci: 'e4c3',
+        san: 'Nxc3',
+        explanation: 'Hitam menukar Kuda sebelum diusir.',
+      },
+      {
+        uci: 'b2c3',
+        san: 'bxc3',
+        explanation: 'Struktur Putih sedikit terpecah tetapi memiliki pusat kuat dan file-f semi-terbuka.',
+      },
+      {
+        uci: 'c7c5',
+        san: 'c5',
+        explanation: 'Hitam langsung menggerogoti dasar pusat d4; posisi seimbang dinamis untuk kedua pihak.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-vienna-punish-exf4',
+        title: 'Hukum Keserakahan 3...exf4 di Gambit Wina',
+        prompt:
+          'Hitam menerima Gambit Wina dengan 3...exf4??. Dorong pion pusatmu untuk mengusir Kuda f6 pulang ke kandang, lalu kembangkan Kuda untuk menutup ancaman ...Qh4+!',
+        fen: 'rnbqkb1r/pppp1ppp/5n2/8/4Pp2/2N5/PPPP2PP/R1BQKBNR w KQkq - 0 4',
+        playerColor: 'w',
+        solutionUci: ['e4e5', 'f6g8', 'g1f3'],
+        hint: 'Dorong e4-e5! memaksa Kuda f6 mundur ke g8, lalu mainkan Nf3 (bukan d4 yang memberi ...Qh4+!).',
+        successExplanation:
+          'Sempurna! 4.e5! memaksa 4...Ng8 karena semua petak maju dikawal Putih, dan 5.Nf3 mencegah 5...Qh4+ sambil mempersiapkan d4 dan Bc4 dengan serangan mematikan.',
+        arrowsOnHint: [
+          { from: 'e4', to: 'e5', color: 'green' },
+          { from: 'g1', to: 'f3', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-vienna-d5-counter',
+        title: 'Serangan Balik Pusat Melawan Gambit Wina',
+        prompt:
+          'Putih baru saja mendorong 3.f4! (Gambit Wina). Terapkan prinsip klasik menghadapi serangan sayap: serang balik di pusat, lalu aktifkan Kudamu ke e4!',
+        fen: 'rnbqkb1r/pppp1ppp/5n2/4p3/4PP2/2N5/PPPP2PP/R1BQKBNR b KQkq - 0 3',
+        playerColor: 'b',
+        solutionUci: ['d7d5', 'f4e5', 'f6e4'],
+        hint: 'Jangan memakan 3...exf4! Dorong pion d ke tengah papan (3...d5!) untuk membalas di pusat.',
+        successExplanation:
+          'Brilian! 3...d5! 4.fxe5 Nxe4 adalah respons utama Grandmaster yang langsung menetralkan inisiatif Gambit Wina.',
+        arrowsOnHint: [
+          { from: 'd7', to: 'd5', color: 'green' },
+          { from: 'f6', to: 'e4', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-slav-semislav',
+    category: 'opening',
+    level: 'Menengah',
+    order: 28,
+    title: 'Pertahanan Slavia & Semi-Slavia',
+    subtitle: 'Mempertahankan d5 dengan 2...c6 sambil membebaskan Gajah c8',
+    estimatedMinutes: 8,
+    summary:
+      'Jika Gambit Menteri Ditolak (2...e6) mengurung Gajah terang c8 Hitam, Pertahanan Slavia (1.d4 d5 2.c4 c6, ECO D10-D19) menyelesaikan masalah itu sejak langkah kedua. Hitam menopang d5 dengan pion c6 agar Gajah c8 bebas keluar ke f5 atau g4.',
+    keyPrinciples: [
+      '2...c6 melindungi pusat d5 tanpa menutup diagonal c8-h3 bagi Gajah terang Hitam.',
+      'Di jalur utama Slavia (4...dxc4), Hitam mengancam menahan pion ekstra dengan ...b5 sehingga Putih bermain profilaksis 5.a4!.',
+      'Begitu pion c4 diambil, Hitam langsung mengeluarkan 5...Bf5! sebelum memainkan 6...e6.',
+      'Di Semi-Slavia (kombinasi ...c6 dan ...e6), Hitam membangun segitiga pion ultra-kokoh lalu meledakkan sayap menteri lewat ...dxc4 dan ...b5 (Variasi Meran).',
+    ],
+    commonMistakes: [
+      'Putih lupa mencegah 5...b5 setelah 4...dxc4 sehingga kehilangan pion atau kompensasi.',
+      'Hitam bermain 4...Bf5 terlalu dini (sebelum 4...dxc4) sehingga rentan terhadap 5.cxd5 cxd5 6.Qb3 yang langsung menyerang b7 dan d5.',
+      'Hitam bermain pasif tanpa merencanakan dobrakan ...c5 atau ...e5 di middlegame.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'b',
+    demoSteps: [
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih membuka dengan pion menteri.',
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5',
+        explanation: 'Hitam langsung mengimbangi pusat.',
+      },
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Gambit Menteri: menantang pion d5.',
+      },
+      {
+        uci: 'c7c6',
+        san: 'c6',
+        explanation: 'Pertahanan Slavia! Pion d5 dijaga tanpa mengunci Gajah terang c8.',
+        arrows: [{ from: 'c8', to: 'f5', color: 'blue' }],
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Putih berkembang solid sambil mengontrol e5.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Hitam menjaga d5 dan mengontrol e4.',
+      },
+      {
+        uci: 'b1c3',
+        san: 'Nc3',
+        explanation: 'Menambah tekanan ke pusat d5.',
+      },
+      {
+        uci: 'd5c4',
+        san: 'dxc4',
+        explanation: 'Jalur utama Slavia! Mengambil c4 tepat waktu sebelum Gajah f1 bergerak, sekaligus mengancam ...b5.',
+      },
+      {
+        uci: 'a2a4',
+        san: 'a4!',
+        explanation: 'Profilaksis klasik Putih: menghentikan rencana Hitam 5...b5 yang akan mempertahankan pion ekstra.',
+        arrows: [{ from: 'a4', to: 'b5', color: 'green' }],
+      },
+      {
+        uci: 'c8f5',
+        san: 'Bf5!',
+        explanation: 'Misi utama Slavia tercapai: Gajah terang keluar aktif mengontrol petak kunci e4!',
+        arrows: [{ from: 'f5', to: 'e4', color: 'blue' }],
+      },
+      {
+        uci: 'e2e3',
+        san: 'e3',
+        explanation: 'Membuka diagonal Gajah f1 untuk merebut kembali pion c4.',
+      },
+      {
+        uci: 'e7e6',
+        san: 'e6',
+        explanation: 'Sekarang aman menutup rantai pion karena Gajah c8 sudah berada di luar.',
+      },
+      {
+        uci: 'f1c4',
+        san: 'Bxc4',
+        explanation: 'Putih merebut kembali pion dengan pengembangan aktif.',
+      },
+      {
+        uci: 'f8b4',
+        san: 'Bb4',
+        explanation: 'Hitam mengepin Kuda c3, mencegah Putih mudah mendorong e4.',
+      },
+      {
+        uci: 'e1g1',
+        san: 'O-O',
+        explanation: 'Putih rokade pendek.',
+      },
+      {
+        uci: 'e8g8',
+        san: 'O-O',
+        explanation: 'Posisi seimbang kaya manuver khas turnamen Grandmaster.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-slav-free-bishop',
+        title: 'Aktifkan Gajah Terang Slavia Sebelum e6',
+        prompt:
+          'Putih baru saja bermain 5.a4 untuk menghentikan ...b5. Manfaatkan keunggulan utama Pertahanan Slavia dengan mengeluarkan Gajah c8 ke petak aktif sebelum mengamankan rantai pion ...e6!',
+        fen: 'rnbqkb1r/pp2pppp/2p2n2/8/P1pP4/2N2N2/1P2PPPP/R1BQKB1R b KQkq - 0 5',
+        playerColor: 'b',
+        solutionUci: ['c8f5', 'e2e3', 'e7e6'],
+        hint: 'Kembangkan Gajah c8 ke f5 untuk mengontrol e4, lalu setelah 6.e3 barulah dorong 6...e6.',
+        successExplanation:
+          'Tepat sekali! 5...Bf5! 6.e3 e6 memberi Hitam struktur ultra-solid dengan semua perwira bebas bergerak.',
+        arrowsOnHint: [
+          { from: 'c8', to: 'f5', color: 'green' },
+          { from: 'e7', to: 'e6', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-slav-prevent-b5',
+        title: 'Profilaksis a4 Melawan Slavia 4...dxc4',
+        prompt:
+          'Hitam baru saja mengambil 4...dxc4 dan mengancam 5...b5! untuk mempertahankan pion ekstra selamanya. Hentikan rencana ...b5 terlebih dahulu, lalu buka diagonal Gajah f1 untuk merebut kembali c4!',
+        fen: 'rnbqkb1r/pp2pppp/2p2n2/8/2pP4/2N2N2/PP2PPPP/R1BQKB1R w KQkq - 0 5',
+        playerColor: 'w',
+        solutionUci: ['a2a4', 'c8f5', 'e2e3'],
+        hint: 'Dorong pion a dua petak (5.a4!) agar b5 dijaga, lalu mainkan 6.e3 untuk membuka jalan Bxc4.',
+        successExplanation:
+          'Cermat! 5.a4! mencegah ...b5 secara permanen, dan 6.e3 memastikan Putih merebut kembali pion c4 sambil tetap unggul ruang pusat.',
+        arrowsOnHint: [
+          { from: 'a2', to: 'a4', color: 'green' },
+          { from: 'e2', to: 'e3', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-nimzo-grunfeld',
+    category: 'opening',
+    level: 'Lanjutan',
+    order: 29,
+    title: 'Pertahanan Nimzo-India & Grünfeld',
+    subtitle: 'Kendali pusat lewat perwira: pin 3...Bb4 dan serangan balik Grünfeld ...c5!',
+    estimatedMinutes: 9,
+    summary:
+      'Dua pertahanan paling dihormati di level Kejuaraan Dunia melawan 1.d4: Nimzo-India (ECO E20-E59) melumpuhkan kendali e4 Putih melalui pin 3...Bb4, sementara Grünfeld (ECO D70-D99) membiarkan Putih membangun pusat pion lebar lalu menghancurkannya dengan Gajah g7 dan dobrakan ...c5.',
+    keyPrinciples: [
+      'Di Nimzo-India (1.d4 Nf6 2.c4 e6 3.Nc3 Bb4), Hitam mencegah 4.e4 tanpa perlu menempatkan pion di d5 sejak awal.',
+      'Hitam siap menukar ...Bxc3 untuk merusak struktur pion Putih (pion ganda c3-c4), lalu memblokade pion c4 itu di middlegame.',
+      'Di Grünfeld (1.d4 Nf6 2.c4 g6 3.Nc3 d5), setelah pertukaran di c3 Hitam HARUS segera menyerang pusat d4 Putih dengan ...c5 dan ...Nc6.',
+      'Kunci melawan kedua sistem ini bagi Putih adalah memanfaatkan sepasang Gajah dan menjaga dinamika pusat sebelum strukturnya dibekukan.',
+    ],
+    commonMistakes: [
+      'Di Grünfeld, Hitam bermain lambat setelah 6.bxc3 Bg7 tanpa segera menekan d4 lewat ...c5, membuat pusat Putih tak terbendung.',
+      'Di Nimzo-India, Hitam menukar ...Bxc3 tanpa alasan ketika Putih tidak terancam, memberikan sepasang Gajah gratis tanpa merusak struktur.',
+      'Putih terburu-buru mendorong e4 tanpa kesiapan pengembangan sehingga pusatnya ambruk diserang ...c5 dan ...d5.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'b',
+    demoSteps: [
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih menguasai pusat d4.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Hitam mengontrol e4 secara fleksibel dengan perwira.',
+      },
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Putih memperluas kendali pusat.',
+      },
+      {
+        uci: 'e7e6',
+        san: 'e6',
+        explanation: 'Membuka jalan Gajah f8 menuju b4.',
+      },
+      {
+        uci: 'b1c3',
+        san: 'Nc3',
+        explanation: 'Putih bersiap mendorong 4.e4 untuk mendominasi penuh pusat papan.',
+      },
+      {
+        uci: 'f8b4',
+        san: 'Bb4!',
+        explanation: 'Pertahanan Nimzo-India! Mengepin Kuda c3 sehingga 4.e4 tidak lagi mudah dimainkan.',
+        arrows: [{ from: 'b4', to: 'c3', color: 'green' }],
+      },
+      {
+        uci: 'e2e3',
+        san: 'e3',
+        explanation: 'Variasi Rubinstein: Putih memilih pengembangan tenang dan solid.',
+      },
+      {
+        uci: 'e8g8',
+        san: 'O-O',
+        explanation: 'Hitam mengamankan Raja sejak langkah ke-4.',
+      },
+      {
+        uci: 'f1d3',
+        san: 'Bd3',
+        explanation: 'Gajah mengincar sayap raja dan mengontrol e4.',
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5',
+        explanation: 'Hitam menancapkan jangkar kuat di pusat.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Putih menyelesaikan pengembangan sayap raja.',
+      },
+      {
+        uci: 'c7c5',
+        san: 'c5',
+        explanation: 'Menyerang pusat d4 dan memberi ketegangan dinamis.',
+      },
+      {
+        uci: 'e1g1',
+        san: 'O-O',
+        explanation: 'Raja Putih aman.',
+      },
+      {
+        uci: 'b8c6',
+        san: 'Nc6',
+        explanation: 'Menambah tekanan ke d4.',
+      },
+      {
+        uci: 'a2a3',
+        san: 'a3',
+        explanation: 'Putih meminta kejelasan status Gajah b4.',
+      },
+      {
+        uci: 'b4c3',
+        san: 'Bxc3',
+        explanation: 'Hitam menukar Gajah demi memaksa pion ganda di file-c.',
+      },
+      {
+        uci: 'b2c3',
+        san: 'bxc3',
+        explanation: 'Pertarungan klasik catur modern: sepasang Gajah + potensi pusat Putih melawan struktur lebih rapi milik Hitam.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-nimzo-pin-nc3',
+        title: 'Pin Khas Nimzo-India ke Kuda c3',
+        prompt:
+          'Putih baru saja bermain 3.Nc3 dengan ancaman 4.e4. Netralkan kendali Putih atas e4 dengan langkah ciri khas Nimzo-India, lalu segera amankan Rajamu!',
+        fen: 'rnbqkb1r/pppp1ppp/4pn2/8/2PP4/2N5/PP2PPPP/R1BQKBNR b KQkq - 1 3',
+        playerColor: 'b',
+        solutionUci: ['f8b4', 'e2e3', 'e8g8'],
+        hint: 'Pin Kuda c3 dengan Gajah gelap (3...Bb4!), lalu setelah 4.e3 lakukan rokade pendek.',
+        successExplanation:
+          'Tepat! 3...Bb4! 4.e3 O-O adalah fondasi Nimzo-India: Raja aman secepat kilat sementara Putih belum bisa dengan nyaman mendorong e4.',
+        arrowsOnHint: [
+          { from: 'f8', to: 'b4', color: 'green' },
+          { from: 'e8', to: 'g8', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-grunfeld-c5-strike',
+        title: 'Gempuran Pusat Grünfeld (...c5 + ...Nc6)',
+        prompt:
+          'Di Variasi Pertukaran Grünfeld, Putih memiliki pusat raksasa d4-e4. Jika kamu pasif, kamu akan tergilas! Segera serang pion d4 dari sayap, lalu tambah tekanan dengan Kuda!',
+        fen: 'rnbqk2r/ppp1ppbp/6p1/8/2BPP3/2P5/P4PPP/R1BQK1NR b KQkq - 2 7',
+        playerColor: 'b',
+        solutionUci: ['c7c5', 'g1e2', 'b8c6'],
+        hint: 'Dorong pion c5! untuk menantang d4 bersama Gajah g7, lalu lanjutkan dengan Nc6.',
+        successExplanation:
+          'Inilah ruh Pertahanan Grünfeld! 7...c5! 8.Ne2 Nc6 memfokuskan seluruh daya tembak Hitam (pion c5, Kuda c6, Gajah g7) langsung ke titik d4.',
+        arrowsOnHint: [
+          { from: 'c7', to: 'c5', color: 'green' },
+          { from: 'b8', to: 'c6', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-catalan-dutch-benoni',
+    category: 'opening',
+    level: 'Lanjutan',
+    order: 30,
+    title: 'Pembukaan Catalan, Belanda & Benoni',
+    subtitle: 'Diagonal panjang Bg2 Catalan, serangan sayap f5 Belanda, dan asimetri Benoni',
+    estimatedMinutes: 9,
+    summary:
+      'Tiga sistem strategis tingkat lanjut di arena 1.d4: Catalan (ECO E00-E09) menggabungkan Gambit Menteri dengan fianchetto Bg2 yang mencekik sayap menteri; Belanda (1.d4 f5) membidik serangan sayap raja sejak langkah 1; dan Benoni Modern (1.d4 Nf6 2.c4 c5 3.d5) menciptakan struktur pion asimetris yang tajam.',
+    keyPrinciples: [
+      'Di Catalan (1.d4 Nf6 2.c4 e6 3.g3 d5 4.Bg2), Gajah g2 menekan seluruh diagonal h1-a8 dan membuat pion c4 sulit dipertahankan Hitam.',
+      'Putih sering rela mengorbankan pion c4 sementara demi aktivitas Bg2 yang luar biasa, atau merebutnya kembali lewat Qc2 / Ne5.',
+      'Di Benoni Modern, Hitam memiliki mayoritas pion 3-vs-2 di sayap menteri (...a6, ...b5) plus file-e semi-terbuka (...Re8 menekan e4).',
+      'Di Pertahanan Belanda (1.d4 f5), Hitam mengontrol e4 sejak awal (Leningrad ...g6 atau Stonewall ...d5/...e6) namun harus mewaspadai diagonal lemah e8-h5.',
+    ],
+    commonMistakes: [
+      'Melawan Catalan, Hitam serakah mencoba mempertahankan pion c4 dengan ...b5?? sebelum siap, lalu kehilangan Benteng a8 di diagonal panjang Bg2.',
+      'Di Benoni Modern, Hitam lupa menekan e4 (...Re8) dan membiarkan Putih menghancurkan pusat dengan e4-e5 tanpa perlawanan.',
+      'Di Pertahanan Belanda, Hitam menunda pengembangan sayap menteri sehingga terjebak di posisi sempit.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih membuka dengan pion menteri.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Hitam berkembang fleksibel.',
+      },
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Putih meraih ruang sayap menteri.',
+      },
+      {
+        uci: 'e7e6',
+        san: 'e6',
+        explanation: 'Hitam bersiap menjawab pusat dengan ...d5 atau ...Bb4.',
+      },
+      {
+        uci: 'g2g3',
+        san: 'g3',
+        explanation: 'Pembukaan Catalan (ECO E01-E09)! Menyiapkan Gajah monster di g2.',
+        arrows: [{ from: 'g2', to: 'a8', color: 'green' }],
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5',
+        explanation: 'Hitam mengklaim pusat d5.',
+      },
+      {
+        uci: 'f1g2',
+        san: 'Bg2',
+        explanation: 'Gajah Catalan mulai menyinari diagonal panjang h1-a8.',
+      },
+      {
+        uci: 'f8e7',
+        san: 'Be7',
+        explanation: 'Hitam mengembangkan Gajah dengan aman menuju rokade.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Putih berkembang cepat.',
+      },
+      {
+        uci: 'e8g8',
+        san: 'O-O',
+        explanation: 'Hitam mengamankan Raja.',
+      },
+      {
+        uci: 'e1g1',
+        san: 'O-O',
+        explanation: 'Putih rokade dan siap bermain Catalan Terbuka maupun Tertutup.',
+      },
+      {
+        uci: 'd5c4',
+        san: 'dxc4',
+        explanation: 'Catalan Terbuka: Hitam mengambil pion c4 demi membuka diagonal bagi perwiranya.',
+      },
+      {
+        uci: 'd1c2',
+        san: 'Qc2!',
+        explanation: 'Langkah standar Catalan: langsung membidik pion c4 sekaligus menyokong potensi dorongan e4.',
+        arrows: [{ from: 'c2', to: 'c4', color: 'green' }],
+      },
+      {
+        uci: 'a7a6',
+        san: 'a6',
+        explanation: 'Hitam bersiap melancarkan ...b5 untuk menyelesaikan pengembangan Gajah c8 ke b7.',
+      },
+      {
+        uci: 'c2c4',
+        san: 'Qxc4',
+        explanation: 'Putih merebut kembali pion dengan posisi aktif.',
+      },
+      {
+        uci: 'b7b5',
+        san: 'b5',
+        explanation: 'Hitam merebut ruang sayap menteri dengan tempo.',
+      },
+      {
+        uci: 'c4c2',
+        san: 'Qc2',
+        explanation: 'Menteri kembali aman dan tetap mengawasi diagonal b1-h7.',
+      },
+      {
+        uci: 'c8b7',
+        san: 'Bb7',
+        explanation: 'Hitam menantang diagonal panjang; kedua pihak memasuki middlegame strategis kelas dunia.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-catalan-regain-c4',
+        title: 'Merebut Kembali Pion Catalan dengan Qc2',
+        prompt:
+          'Hitam baru saja mengambil 4...dxc4 dan sudah rokade. Temukan langkah khas Putih di Catalan Terbuka untuk merebut kembali pion c4 sambil menjaga tekanan Gajah g2 tetap menyala!',
+        fen: 'rnbq1rk1/ppp1bppp/4pn2/8/2pP4/5NP1/PP2PPBP/RNBQ1RK1 w - - 4 7',
+        playerColor: 'w',
+        solutionUci: ['d1c2', 'a7a6', 'c2c4'],
+        acceptedFirstMovesUci: ['d1c2', 'f3e5', 'b1a3'],
+        hint: 'Gerakkan Menteri ke c2 (7.Qc2!) untuk menyerang pion c4 sekaligus mengawasi petak e4, lalu tangkap c4 pada langkah berikutnya.',
+        successExplanation:
+          'Tepat! 7.Qc2! a6 8.Qxc4 (alternatif 7.Ne5 atau 7.Na3 juga kuat) mengembalikan keseimbangan materi sementara Gajah g2 terus mendominasi diagonal panjang.',
+        arrowsOnHint: [
+          { from: 'd1', to: 'c2', color: 'green' },
+          { from: 'c2', to: 'c4', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-benoni-queenside-break',
+        title: 'Tekanan File-e & Rencana ...b5 di Benoni Modern',
+        prompt:
+          'Dalam Benoni Modern, Hitam memiliki file-e semi-terbuka dan mayoritas sayap menteri. Aktifkan Bentengmu menekan pusat e4 dengan tempo, lalu siapkan dorongan sayap menteri ...b5!',
+        fen: 'rnbq1rk1/pp3pbp/3p1np1/2pP4/4P3/2N2N2/PP2BPPP/R1BQ1RK1 b - - 5 9',
+        playerColor: 'b',
+        solutionUci: ['f8e8', 'f3d2', 'a7a6'],
+        acceptedFirstMovesUci: ['f8e8', 'a7a6'],
+        hint: 'Tempatkan Benteng di file-e semi-terbuka (9...Re8!) menyerang e4, lalu setelah 10.Nd2 dorong 10...a6 untuk menyiapkan ...b5.',
+        successExplanation:
+          'Strategi khas Benoni! 9...Re8! memaksa Putih bertahan pasif di e4 (10.Nd2), memberi Hitam waktu penuh untuk menyiapkan serangan balik ...a6 dan ...b5.',
+        arrowsOnHint: [
+          { from: 'f8', to: 'e8', color: 'green' },
+          { from: 'a7', to: 'a6', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-english-reti',
+    category: 'opening',
+    level: 'Menengah',
+    order: 31,
+    title: 'Pembukaan Inggris (1.c4) & Pembukaan Réti (1.Nf3)',
+    subtitle: 'Strategi pembukaan sayap, Sisilia Terbalik, dan kontrol hipermodern',
+    estimatedMinutes: 8,
+    summary:
+      'Tidak semua partai harus dimulai dengan pion pusat 1.e4 atau 1.d4. Pembukaan Inggris (1.c4, ECO A10-A39) dan Pembukaan Réti (1.Nf3, ECO A04-A09) mengendalikan petak pusat dari sayap, membuka kemungkinan transposisi sangat luas dan membuat lawan keluar dari hafalan rutin.',
+    keyPrinciples: [
+      '1.c4 langsung mengontrol petak d5 dan siap bertukar pion sayap (c4) dengan pion pusat lawan (d5) untuk mendapatkan mayoritas pusat.',
+      'Melawan 1.c4 e5, Putih memainkan "Pertahanan Sisilia dengan 1 tempo ekstra" (Reversed Sicilian), sering dipadukan dengan g3 + Bg2.',
+      'Di Pembukaan Réti (1.Nf3 d5 2.c4), Putih menantang pion d5 dari sayap sambil menjaga diagonal a8-h1 terbuka untuk Bg2.',
+      'Penguasaan petak terang d5 adalah tema strategis utama Pembukaan Inggris (Nc3, g3, Bg2, e3/d3).',
+    ],
+    commonMistakes: [
+      'Memainkan 1.c4 secara pasif tanpa memantau dorongan pusat lawan ...d5 atau ...e5.',
+      'Di Inggris Terbalik (1.c4 e5 2.Nc3 Nf6 3.g3 d5), Putih lupa menukar 4.cxd5 dan membiarkan Hitam mendominasi ruang.',
+      'Menutup sendiri diagonal Gajah g2 terlalu awal tanpa rencana strategis yang jelas.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'w',
+    demoSteps: [
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Pembukaan Inggris! Mengontrol d5 dari sayap dan menjaga fleksibilitas struktur pusat.',
+        arrows: [{ from: 'c4', to: 'd5', color: 'green' }],
+      },
+      {
+        uci: 'e7e5',
+        san: 'e5',
+        explanation: 'Inggris Sisilia Terbalik: Hitam langsung menempati pusat e5.',
+      },
+      {
+        uci: 'b1c3',
+        san: 'Nc3',
+        explanation: 'Menambah kendali penuh pada petak pusat d5 dan e4.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Hitam berkembang dan menyiapkan ...d5.',
+      },
+      {
+        uci: 'g2g3',
+        san: 'g3',
+        explanation: 'Putih menyiapkan fianchetto Gajah g2 yang berduet dengan Kuda c3 membidik d5.',
+      },
+      {
+        uci: 'd7d5',
+        san: 'd5',
+        explanation: 'Hitam langsung membuka pusat seperti Sisilia Terbuka (tetapi dengan warna terbalik!).',
+      },
+      {
+        uci: 'c4d5',
+        san: 'cxd5!',
+        explanation: 'Tukar pion sayap c4 dengan pion pusat d5 Hitam — Putih mendapat keunggulan struktural 2 pion pusat lawan 1.',
+      },
+      {
+        uci: 'f6d5',
+        san: 'Nxd5',
+        explanation: 'Kuda Hitam masuk ke pusat.',
+      },
+      {
+        uci: 'f1g2',
+        san: 'Bg2!',
+        explanation: 'Gajah berkembang dengan tempo menyerang Kuda d5 di diagonal panjang!',
+        arrows: [{ from: 'g2', to: 'd5', color: 'green' }],
+      },
+      {
+        uci: 'd5b6',
+        san: 'Nb6',
+        explanation: 'Hitam menarik Kuda ke petak aman menghindari pertukaran di d5.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Putih mengembangkan Kuda sambil menekan pion e5.',
+      },
+      {
+        uci: 'b8c6',
+        san: 'Nc6',
+        explanation: 'Hitam mempertahankan e5.',
+      },
+      {
+        uci: 'e1g1',
+        san: 'O-O',
+        explanation: 'Raja Putih segera aman.',
+      },
+      {
+        uci: 'f8e7',
+        san: 'Be7',
+        explanation: 'Hitam menyiapkan rokade.',
+      },
+      {
+        uci: 'd2d3',
+        san: 'd3',
+        explanation: 'Menjaga c4/e4 dan membuka Gajah gelap c1 untuk tekanan ke sayap menteri.',
+      },
+      {
+        uci: 'e8g8',
+        san: 'O-O',
+        explanation: 'Struktur Naga Terbalik yang sangat sehat bagi Putih dengan rencana Be3, Rc1, dan serangan sayap menteri.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-english-d5-exchange',
+        title: 'Tukar Pion Sayap & Aktifkan Gajah g2',
+        prompt:
+          'Hitam baru saja mendorong 3...d5 di Pembukaan Inggris. Tukarkan pion sayapmu dengan pion pusat lawan, lalu kembangkan Gajah terang dengan tempo menyerang Kuda di d5!',
+        fen: 'rnbqkb1r/ppp2ppp/5n2/3pp3/2P5/2N3P1/PP1PPP1P/R1BQKBNR w KQkq - 0 4',
+        playerColor: 'w',
+        solutionUci: ['c4d5', 'f6d5', 'f1g2'],
+        hint: 'Tangkap 4.cxd5! terlebih dahulu, lalu setelah 4...Nxd5 letakkan Gajah di g2 dengan tempo.',
+        successExplanation:
+          'Tepat! 4.cxd5 Nxd5 5.Bg2! memberi Putih keunggulan struktur pion pusat dan tempo gratis di diagonal panjang a8-h1.',
+        arrowsOnHint: [
+          { from: 'c4', to: 'd5', color: 'green' },
+          { from: 'f1', to: 'g2', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-reti-center-undermine',
+        title: 'Gempuran Sayap Hipermodern Pembukaan Réti',
+        prompt:
+          'Setelah 1.Nf3 d5, jangan tutup diagonalmu dengan 2.d4! Tantang pion pusat d5 dari sayap seperti ajaran Richard Réti, lalu siapkan fianchetto Gajah sayap raja!',
+        fen: 'rnbqkbnr/ppp1pppp/8/3p4/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 2',
+        playerColor: 'w',
+        solutionUci: ['c2c4', 'e7e6', 'g2g3'],
+        acceptedFirstMovesUci: ['c2c4', 'g2g3'],
+        hint: 'Mainkan 2.c4! untuk menekan d5 dari sayap, lalu setelah 2...e6 dorong 3.g3 untuk menyiapkan Bg2.',
+        successExplanation:
+          'Sempurna! 2.c4! e6 3.g3 adalah ciri khas Pembukaan Réti yang fleksibel: Putih menyerang d5 dari samping tanpa melemahkan diagonal panjangnya.',
+        arrowsOnHint: [
+          { from: 'c2', to: 'c4', color: 'green' },
+          { from: 'g2', to: 'g3', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-pirc-modern-alekhine',
+    category: 'opening',
+    level: 'Menengah',
+    order: 32,
+    title: 'Pertahanan Pirc, Modern & Alekhine',
+    subtitle: 'Strategi hipermodern melawan 1.e4: pancing pusat lawan lalu bongkar!',
+    estimatedMinutes: 8,
+    summary:
+      'Berbeda dari 1...e5 yang langsung memperebutkan pusat dengan pion, keluarga hipermodern — Alekhine (1.e4 Nf6, ECO B02-B05), Pirc (1.e4 d6, ECO B07-B09), dan Modern (1.e4 g6, ECO B06) — sengaja membiarkan Putih mendirikan pusat pion lebar agar menjadi target empuk serangan balik.',
+    keyPrinciples: [
+      'Di Pertahanan Alekhine (1.e4 Nf6 2.e5 Nd5), Hitam memancing pion e5, d4, bahkan c4 Putih maju terlalu jauh lalu langsung menggerogotinya dengan ...d6!.',
+      'Di Pertahanan Pirc & Modern, Hitam membangun fianchetto ...g6 + ...Bg7 dan rokade cepat, lalu melancarkan dobrakan pusat ...c5 atau ...e5.',
+      'Jangan pernah pasif terlalu lama: begitu Putih memiliki dua pion pusat (e4-d4), kamu WAJIB menguncangnya dengan ...c5, ...d6, atau ...e5.',
+      'Jika bermain Putih melawan hipermodern, bangun pusat solid tetapi jangan terlampau rakus mengejar Kuda sampai perwiramu tertinggal pengembangan.',
+    ],
+    commonMistakes: [
+      'Hitam di Alekhine lupa mendorong ...d6 tepat waktu sehingga Kuda d5 terus dikejar dan seluruh papan dikuasai Putih.',
+      'Hitam di Pirc hanya memindahkan perwira di baris 7-8 tanpa dobrakan ...c5 atau ...e5, akhirnya tercekik oleh serangan f4-e5 atau Bh6.',
+      'Putih terlalu berambisi mendorong c4-d4-e5-f4 tanpa rokade sehingga pusatnya runtuh oleh taktik ...dxe5 dan ...c5.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'b',
+    demoSteps: [
+      {
+        uci: 'e2e4',
+        san: 'e4',
+        explanation: 'Putih menempati pusat e4.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Pertahanan Alekhine! Menggoda Putih mendorong e5 sejak langkah kedua.',
+        arrows: [{ from: 'f6', to: 'e4', color: 'blue' }],
+      },
+      {
+        uci: 'e4e5',
+        san: 'e5',
+        explanation: 'Putih menerima tantangan dan mengusir Kuda dengan tempo.',
+      },
+      {
+        uci: 'f6d5',
+        san: 'Nd5',
+        explanation: 'Kuda pindah ke pusat; pion e5 Putih kini jauh dari garis belakangnya.',
+      },
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih memperkokoh pusatnya.',
+      },
+      {
+        uci: 'd7d6',
+        san: 'd6!',
+        explanation: 'Langkah kunci hipermodern: langsung menyerang ujung tombak pion e5 Putih!',
+        arrows: [{ from: 'd6', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Variasi Modern Alekhine: Putih melindungi d4 dan e5 dengan pengembangan alami.',
+      },
+      {
+        uci: 'c8g4',
+        san: 'Bg4!',
+        explanation: 'Mengepin Kuda f3 yang menjaga pion d4 dan e5 — tekanan tak langsung langsung terasa!',
+        arrows: [{ from: 'g4', to: 'f3', color: 'blue' }],
+      },
+      {
+        uci: 'f1e2',
+        san: 'Be2',
+        explanation: 'Putih melepas pin dan siap rokade.',
+      },
+      {
+        uci: 'e7e6',
+        san: 'e6',
+        explanation: 'Membuka diagonal Gajah f8 dengan struktur super rapi.',
+      },
+      {
+        uci: 'e1g1',
+        san: 'O-O',
+        explanation: 'Putih mengamankan Raja.',
+      },
+      {
+        uci: 'f8e7',
+        san: 'Be7',
+        explanation: 'Hitam bersiap rokade pendek.',
+      },
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Putih mengusir Kuda d5.',
+      },
+      {
+        uci: 'd5b6',
+        san: 'Nb6',
+        explanation: 'Kuda mundur sambil menatap target pion c4 yang kini rentan.',
+      },
+      {
+        uci: 'e5d6',
+        san: 'exd6',
+        explanation: 'Putih menukar pusat agar tidak kehilangan pion e5.',
+      },
+      {
+        uci: 'c7d6',
+        san: 'cxd6',
+        explanation: 'Hitam memiliki pusat fleksibel, perwira aktif, dan permainan tandingan penuh melawan c4 dan d4.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-alekhine-undermine-e5',
+        title: 'Bongkar Pusat Pion Alekhine (...d6 & ...Bg4)',
+        prompt:
+          'Putih sudah membangun pusat e5-d4 di Pertahanan Alekhine. Jangan bermain pasif! Segera tantang pion e5, lalu pin Kuda penjaga pusat Putih!',
+        fen: 'rnbqkb1r/pppppppp/8/3nP3/3P4/8/PPP2PPP/RNBQKBNR b KQkq - 0 3',
+        playerColor: 'b',
+        solutionUci: ['d7d6', 'g1f3', 'c8g4'],
+        hint: 'Serang e5 dengan 3...d6!, lalu setelah 4.Nf3 kembangkan Gajah ke g4 untuk mengepin penjaga d4/e5.',
+        successExplanation:
+          'Tepat! 3...d6! 4.Nf3 Bg4! adalah jantung Pertahanan Alekhine — pusat Putih langsung berada di bawah tekanan berlapis.',
+        arrowsOnHint: [
+          { from: 'd7', to: 'd6', color: 'green' },
+          { from: 'c8', to: 'g4', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-pirc-c5-counter',
+        title: 'Serangan Balik Pusat di Pertahanan Pirc',
+        prompt:
+          'Di Pertahanan Pirc, kamu sudah menyelesaikan fianchetto Bg7 dan rokade. Kini saatnya menggempur pusat d4-e4 Putih! Dorong dobrakan ...c5, dan jika Putih memakan 7.dxc5, aktifkan Menterimu menyasar c5 dan mengepin Kuda c3!',
+        fen: 'rnbq1rk1/ppp1ppbp/3p1np1/8/3PP3/2N2N2/PPP1BPPP/R1BQ1RK1 b - - 5 6',
+        playerColor: 'b',
+        solutionUci: ['c7c5', 'd4c5', 'd8a5'],
+        acceptedFirstMovesUci: ['c7c5', 'e7e5', 'c8g4'],
+        hint: 'Dobrak pusat dengan 6...c5! dan jika Putih menukar 7.dxc5, balas 7...Qa5! mengincar c5 sekaligus mengikat Kuda c3.',
+        successExplanation:
+          'Tajam! 6...c5! 7.dxc5 Qa5! (alternatif 6...e5 atau 6...Bg4 juga valid) membuktikan bahwa pusat Pirc bukan sekadar bertahan, melainkan siap menyerang balik kapan saja.',
+        arrowsOnHint: [
+          { from: 'c7', to: 'c5', color: 'green' },
+          { from: 'd8', to: 'a5', color: 'amber' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'opening-surprise-weapons',
+    category: 'opening',
+    level: 'Lanjutan',
+    order: 33,
+    title: 'Senjata Kejutan & Gambit Tajam (Memakai & Membongkarnya)',
+    subtitle: 'Gambit Budapest, Englund, Albin, Smith-Morra — taktik kejutan dan teknik membantahnya',
+    estimatedMinutes: 10,
+    summary:
+      'Senjata kejutan pembukaan (sidelines & gambit seperti Budapest 1.d4 Nf6 2.c4 e5, Albin Countergambit, Smith-Morra, hingga jebakan cepat Englund) sering memutuskan partai di catur cepat dan daring. Modul ini mengajarkan dua sisi sekaligus: memanfaatkan motif taktis kejutan yang sahih dan membongkar gambit murahan dengan tenang.',
+    keyPrinciples: [
+      'Prinsip memakai senjata kejutan: kejutan hanya efektif bila diiringi pengembangan cepat dan target konkret (pin, file terbuka, petak lemah) — bukan sekadar berharap lawan blunder.',
+      'Di Gambit Budapest (1.d4 Nf6 2.c4 e5 3.dxe5 Ng4), motif paling terkenal adalah pin di file-e (Qe7 mengikat pion e2) yang melahirkan skakmat tercekik ...Nd3# jika Putih rakus memakan Gajah b4.',
+      'Prinsip membongkar gambit murahan (seperti Englund 1.d4 e5?!): JANGAN rakus melindungi semua pion; utamakan pengembangan cepat, keamanan Raja, dan siap mengembalikan 1 pion demi keunggulan posisi masif.',
+      'Untuk menjelajahi ratusan variasi gambit & sideline lainnya (Albin, Smith-Morra, Danish, Stafford, Benko, Evans), gunakan pencarian Katalog 3.911 Jalur ECO di tab Explorer.',
+    ],
+    commonMistakes: [
+      'Di Gambit Budapest, Putih serakah bermain 8.axb4?? saat pion e2 sedang terkena pin Menteri e7, langsung kalah oleh 8...Nd3# (skakmat tercekik!).',
+      'Melawan Gambit Englund (1.d4 e5 2.dxe5 Nc6 3.Nf3 Qe7 4.Bf4 Qb4+ 5.Bd2 Qxb2), Putih panik bermain 6.Bc3?? yang langsung jatuh ke pin mematikan 6...Bb4!.',
+      'Mengandalkan satu jebakan pembukaan secara berulang tanpa memahami rencana bila lawan menangkis dengan benar.',
+    ],
+    demoStartFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    demoOrientation: 'b',
+    demoSteps: [
+      {
+        uci: 'd2d4',
+        san: 'd4',
+        explanation: 'Putih membuka dengan pion menteri.',
+      },
+      {
+        uci: 'g8f6',
+        san: 'Nf6',
+        explanation: 'Hitam mengontrol e4.',
+      },
+      {
+        uci: 'c2c4',
+        san: 'c4',
+        explanation: 'Putih memperluas pusat.',
+      },
+      {
+        uci: 'e7e5',
+        san: 'e5!?',
+        explanation: 'Gambit Budapest (ECO A51-A52)! Senjata kejutan tajam yang langsung mengganggu ritme pemain 1.d4.',
+        arrows: [{ from: 'e5', to: 'd4', color: 'blue' }],
+      },
+      {
+        uci: 'd4e5',
+        san: 'dxe5',
+        explanation: 'Putih menerima pion gambit.',
+      },
+      {
+        uci: 'f6g4',
+        san: 'Ng4',
+        explanation: 'Kuda langsung membidik kembali pion e5 dengan tempo.',
+      },
+      {
+        uci: 'c1f4',
+        san: 'Bf4',
+        explanation: 'Putih mencoba mempertahankan pion e5 secara alami.',
+      },
+      {
+        uci: 'b8c6',
+        san: 'Nc6',
+        explanation: 'Hitam menambah penyerang kedua pada e5.',
+      },
+      {
+        uci: 'g1f3',
+        san: 'Nf3',
+        explanation: 'Putih melindungi e5 sekali lagi.',
+      },
+      {
+        uci: 'f8b4',
+        san: 'Bb4+',
+        explanation: 'Skak pengganggu yang memaksa perwira Putih ke petak kurang ideal.',
+        arrows: [{ from: 'b4', to: 'e1', color: 'blue' }],
+      },
+      {
+        uci: 'b1d2',
+        san: 'Nbd2',
+        explanation: 'Menutup skak sambil menjaga fleksibilitas c3.',
+      },
+      {
+        uci: 'd8e7',
+        san: 'Qe7',
+        explanation: 'Penyerang ketiga pada e5 — SEKALIGUS menyusun pin tersembunyi di file-e terhadap Raja e1!',
+        arrows: [{ from: 'e7', to: 'e1', color: 'amber' }],
+      },
+      {
+        uci: 'a2a3',
+        san: 'a3',
+        explanation: 'Putih menyerang Gajah b4 dengan harapan memaksanya mundur.',
+      },
+      {
+        uci: 'g4e5',
+        san: 'Ngxe5!',
+        explanation: 'Jebakan terkenal Gambit Budapest! Hitam "membiarkan" Gajah b4 dimakan — padahal 8.axb4?? langsung skakmat oleh 8...Nd3#!',
+        arrows: [{ from: 'e5', to: 'd3', color: 'amber' }],
+      },
+      {
+        uci: 'f3e5',
+        san: 'Nxe5!',
+        explanation: 'Cara tenang membantah jebakan: jangan rakus memakan b4! Tukar dulu Kuda e5 yang berbahaya.',
+        arrows: [{ from: 'f3', to: 'e5', color: 'green' }],
+      },
+      {
+        uci: 'c6e5',
+        san: 'Nxe5',
+        explanation: 'Hitam merebut balik, ancaman Nd3# masih ada bila Putih ceroboh.',
+      },
+      {
+        uci: 'e2e3',
+        san: 'e3!',
+        explanation: 'Putih menutup file-e, membebaskan Gajah f1, dan menyingkirkan seluruh ancaman skakmat.',
+      },
+      {
+        uci: 'b4d2',
+        san: 'Bxd2+',
+        explanation: 'Hitam menukar Gajahnya.',
+      },
+      {
+        uci: 'd1d2',
+        san: 'Qxd2',
+        explanation: 'Putih keluar dari badai kejutan dengan sepasang Gajah dan posisi lebih nyaman.',
+      },
+    ],
+    drills: [
+      {
+        id: 'drill-surprise-budapest-mate',
+        title: 'Skakmat Tercekik Gambit Budapest',
+        prompt:
+          'Putih baru saja jatuh ke jebakan keserakahan 8.axb4?? tanpa menyadari pion e2 sedang terpin oleh Menteri Hitam di e7. Selesaikan partai dalam 1 langkah skakmat!',
+        fen: 'r1b1k2r/ppppqppp/2n5/4n3/1PP2B2/5N2/1P1NPPPP/R2QKB1R b KQkq - 0 8',
+        playerColor: 'b',
+        solutionUci: ['e5d3'],
+        hint: 'Pion e2 tidak bisa menangkap karena Raja e1 akan terkena skak Menteri e7! Cari petak lompatan Kuda yang memberi skakmat tercekik.',
+        successExplanation:
+          'Skakmat tercekik klasik 8...Nd3#! Raja Putih terkepung perwiranya sendiri dan pion e2 lumpuh akibat pin Menteri e7.',
+        arrowsOnHint: [
+          { from: 'e5', to: 'd3', color: 'green' },
+          { from: 'e7', to: 'e1', color: 'amber' },
+        ],
+      },
+      {
+        id: 'drill-surprise-refute-englund',
+        title: 'Bongkar Jebakan Gambit Englund (Bukan 6.Bc3??!)',
+        prompt:
+          'Hitam memainkan jebakan Gambit Englund dan baru saja serakah memakan 5...Qxb2. JANGAN bermain 6.Bc3?? (kalah karena 6...Bb4!). Kembangkan Kuda untuk melindungi a1 secara tak langsung, lalu usir Menteri Hitam dengan Benteng!',
+        fen: 'r1b1kbnr/pppp1ppp/2n5/4P3/8/5N2/PqPBPPPP/RN1QKB1R w KQkq - 0 6',
+        playerColor: 'w',
+        solutionUci: ['b1c3', 'f8b4', 'a1b1'],
+        hint: 'Kembangkan 6.Nc3! (bukan Bc3). Setelah 6...Bb4, serang Menteri Hitam dengan 7.Rb1! — Menteri Hitam terdesak dan Putih unggul jauh dalam pengembangan.',
+        successExplanation:
+          'Bantahan sempurna! 6.Nc3! Bb4 7.Rb1! Qa3 8.Rb3 membuat Menteri Hitam terkejar sementara Putih unggul tiga tempo pengembangan sekaligus membuktikan mengapa gambit murahan selalu runtuh terhadap pengembangan tenang.',
+        arrowsOnHint: [
+          { from: 'b1', to: 'c3', color: 'green' },
+          { from: 'a1', to: 'b1', color: 'amber' },
+        ],
+      },
+    ],
+  },
 ];

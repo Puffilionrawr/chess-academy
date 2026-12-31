@@ -6,6 +6,7 @@ import {
   getOfflineBookContinuations,
   getOpeningBookStats,
   isMoveInOpeningBook,
+  searchEcoOpenings,
 } from '../src/data/openings.ts';
 
 let errors = 0;
@@ -79,6 +80,31 @@ if (e4Cont.length < 10) {
   errors++;
 } else {
   console.log(`[ECO PASS] Offline Trie after 1.e4 returns ${e4Cont.length} responses (top: ${e4Cont.slice(0, 4).map((x) => x.san).join(', ')})`);
+}
+
+// Verify ECO Catalog Search helper
+const searchChecks: Array<{ query: string; volume: 'all' | 'A' | 'B' | 'C' | 'D' | 'E'; minHits: number }> = [
+  { query: 'Budapest', volume: 'all', minHits: 3 },
+  { query: 'Bowdler', volume: 'B', minHits: 1 },
+  { query: 'C62', volume: 'C', minHits: 1 },
+  { query: 'e4 d5 exd5 Qxd5', volume: 'all', minHits: 1 },
+];
+for (const sc of searchChecks) {
+  const hits = searchEcoOpenings(sc.query, sc.volume, 20);
+  if (hits.length < sc.minHits) {
+    console.error(`[SEARCH FAIL] query="${sc.query}" vol=${sc.volume}: got ${hits.length} hits (expected >= ${sc.minHits})`);
+    errors++;
+  } else {
+    console.log(`[SEARCH PASS] "${sc.query}" (vol ${sc.volume}) -> ${hits.length} hits (top: ${hits[0].eco} ${hits[0].indonesianName})`);
+  }
+}
+
+const openingLessonCount = ACADEMY_LESSONS.filter((l) => l.category === 'opening').length;
+if (ACADEMY_LESSONS.length < 33 || openingLessonCount < 16) {
+  console.error(`[ACADEMY COUNT FAIL] Expected >= 33 lessons and >= 16 opening modules, got ${ACADEMY_LESSONS.length} total / ${openingLessonCount} opening`);
+  errors++;
+} else {
+  console.log(`[ACADEMY COUNT PASS] ${ACADEMY_LESSONS.length} total lessons (${openingLessonCount} Opening modules).`);
 }
 
 console.log('\n=== Verifying Academy Lessons & Drills ===');

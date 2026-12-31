@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Lightbulb,
   Loader2,
   Pause,
   Play,
@@ -40,6 +41,7 @@ import { findHangingPieces } from '../services/tacticalAnalyzer';
 import type {
   BoardArrow,
   CoachChatMessage,
+  EngineAnalysis,
   EngineScore,
   GeminiModelId,
   MoveClassification,
@@ -114,6 +116,13 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const [analysisAborted, setAnalysisAborted] = useState<boolean>(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [autoPlaying, setAutoPlaying] = useState<boolean>(false);
+
+  // On-demand "Best Move from Computer" (MultiPV 3 on displayed board position)
+  const [bestHintVisible, setBestHintVisible] = useState<boolean>(false);
+  const [bestHintLoading, setBestHintLoading] = useState<boolean>(false);
+  const [bestHintAnalysis, setBestHintAnalysis] = useState<EngineAnalysis | null>(null);
+  const [bestHintError, setBestHintError] = useState<string | null>(null);
+  const bestHintCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
 
   // Per-move Gemini Q&A
   const [qaMessages, setQaMessages] = useState<CoachChatMessage[]>([]);
@@ -226,6 +235,10 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     setAnalyzedCount(0);
     setAutoPlaying(false);
     setQaMessages([]);
+    setBestHintVisible(false);
+    setBestHintAnalysis(null);
+    setBestHintError(null);
+    bestHintCacheRef.current.clear();
     setOrientation(game.playerColor);
 
     ensureScoutedGamePgn(game, scoutedDisplayUsername)
@@ -325,15 +338,92 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const viewedMoveIsAnalyzed = viewPly > 0 && viewPly <= analyzedCount;
   const displayedFen = viewPly === 0 ? startFen : viewedMove?.fenAfter ?? startFen;
 
+  // Hide active best-move hint overlay when navigating to another ply; reload from cache if user toggles it on
+  useEffect(() => {
+    setBestHintVisible(false);
+    setBestHintError(null);
+    const cached = bestHintCacheRef.current.get(displayedFen) ?? null;
+    setBestHintAnalysis(cached);
+  }, [displayedFen]);
+
+  const handleRequestBestMoveFromComputer = useCallback(async () => {
+    if (!engineReady) return;
+    if (bestHintVisible && bestHintAnalysis?.fen === displayedFen) {
+      setBestHintVisible(false);
+      return;
+    }
+
+    const cached = bestHintCacheRef.current.get(displayedFen);
+    if (cached) {
+      setBestHintAnalysis(cached);
+      setBestHintVisible(true);
+      setBestHintError(null);
+      return;
+    }
+
+    const checkChess = new Chess(displayedFen);
+    if (checkChess.isGameOver()) {
+      setBestHintError('Posisi ini sudah berakhir (skakmat atau remis), tidak ada langkah legal.');
+      setBestHintVisible(true);
+      return;
+    }
+
+    setBestHintVisible(true);
+    setBestHintLoading(true);
+    setBestHintError(null);
+    const targetFen = displayedFen;
+
+    try {
+      const result = await stockfishService.analyzePosition(targetFen, {
+        depth: 14,
+        multiPv: 3,
+        moveTimeMs: 700,
+      });
+      bestHintCacheRef.current.set(targetFen, result);
+      setBestHintAnalysis(result);
+    } catch (err) {
+      setBestHintError(
+        err instanceof Error ? err.message : 'Gagal menghitung langkah terbaik Stockfish.'
+      );
+    } finally {
+      setBestHintLoading(false);
+    }
+  }, [engineReady, bestHintVisible, bestHintAnalysis, displayedFen]);
+
   const evalBarScore: EngineScore = useMemo(() => {
+    if (bestHintVisible && bestHintAnalysis?.fen === displayedFen) {
+      return bestHintAnalysis.score;
+    }
     if (viewPly === 0) return { cp: 20, mate: null };
     if (viewedMove && viewedMoveIsAnalyzed) {
       return viewedMove.evalAfter;
     }
     return { cp: 0, mate: null };
-  }, [viewPly, viewedMove, viewedMoveIsAnalyzed]);
+  }, [bestHintVisible, bestHintAnalysis, displayedFen, viewPly, viewedMove, viewedMoveIsAnalyzed]);
 
   const boardArrows: BoardArrow[] = useMemo(() => {
+    // Priority 1: Explicit user-requested "Best Move from Computer" for the CURRENT displayed position
+    if (bestHintVisible && bestHintAnalysis?.fen === displayedFen && bestHintAnalysis.bestMoveUci) {
+      const arrows: BoardArrow[] = [
+        {
+          from: bestHintAnalysis.bestMoveUci.slice(0, 2),
+          to: bestHintAnalysis.bestMoveUci.slice(2, 4),
+          color: 'green',
+          opacity: 0.92,
+        },
+      ];
+      const secondUci = bestHintAnalysis.lines[1]?.pvUci[0];
+      if (secondUci && secondUci !== bestHintAnalysis.bestMoveUci) {
+        arrows.push({
+          from: secondUci.slice(0, 2),
+          to: secondUci.slice(2, 4),
+          color: 'blue',
+          opacity: 0.55,
+        });
+      }
+      return arrows;
+    }
+
     if (!showBestArrow || !viewedMove || !viewedMoveIsAnalyzed || !viewedMove.bestMoveUci) {
       return [];
     }
@@ -352,7 +442,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         opacity: 0.88,
       },
     ];
-  }, [showBestArrow, viewedMove, viewedMoveIsAnalyzed]);
+  }, [bestHintVisible, bestHintAnalysis, displayedFen, showBestArrow, viewedMove, viewedMoveIsAnalyzed]);
 
   const boardMoveBadge = useMemo(() => {
     if (!viewedMove || !viewedMoveIsAnalyzed) return null;
@@ -875,7 +965,25 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!engineReady || bestHintLoading}
+                  onClick={() => void handleRequestBestMoveFromComputer()}
+                  title="Minta Stockfish menghitung 3 langkah terbaik pada posisi papan saat ini"
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 transition-colors ${
+                    bestHintVisible
+                      ? 'btn-accent border-transparent shadow'
+                      : 'ui-surface hover:border-accent text-amber-300'
+                  }`}
+                >
+                  {bestHintLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Lightbulb className="w-3.5 h-3.5" />
+                  )}
+                  Langkah Terbaik
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowBestArrow((s) => !s)}
@@ -886,7 +994,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                   }`}
                 >
                   {showBestArrow ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  Panah Terbaik
+                  Panah Koreksi
                 </button>
                 <button
                   type="button"
@@ -898,6 +1006,61 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* On-demand Stockfish Top 3 Best Moves Panel */}
+            {bestHintVisible && (
+              <div className="rounded-xl ui-surface border border-accent p-3.5 space-y-2 max-w-[600px] mx-auto lg:mx-0">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-accent-light inline-flex items-center gap-1.5">
+                    <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+                    Langkah Terbaik Komputer (Giliran{' '}
+                    {new Chess(displayedFen).turn() === 'w' ? 'Putih' : 'Hitam'})
+                  </span>
+                  {bestHintAnalysis?.fen === displayedFen && (
+                    <span className="font-mono text-[11px] text-slate-400">
+                      Depth {bestHintAnalysis.depth} · Panah hijau #1, biru #2
+                    </span>
+                  )}
+                </div>
+
+                {bestHintLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-slate-300 py-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                    Stockfish sedang menghitung 3 garis terbaik...
+                  </div>
+                ) : bestHintError ? (
+                  <p className="text-xs text-amber-300">{bestHintError}</p>
+                ) : bestHintAnalysis?.fen === displayedFen && bestHintAnalysis.lines.length > 0 ? (
+                  <div className="space-y-1.5 font-mono text-xs">
+                    {bestHintAnalysis.lines.slice(0, 3).map((line) => (
+                      <div
+                        key={line.multipv}
+                        className={`rounded-lg px-2.5 py-1.5 border flex items-baseline justify-between gap-3 ${
+                          line.multipv === 1
+                            ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+                            : 'ui-surface-deep border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <div className="min-w-0 truncate">
+                          <span className="text-slate-400 mr-2">#{line.multipv}</span>
+                          <strong className={line.multipv === 1 ? 'text-emerald-300' : 'text-sky-300'}>
+                            {line.pvSan[0] ?? '-'}
+                          </strong>{' '}
+                          <span className="text-slate-300">
+                            {line.pvSan.slice(1, 6).join(' ')}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-bold text-white">
+                          {formatEngineScore(line.score)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">Tidak ada variasi langkah legal tersedia.</p>
+                )}
+              </div>
+            )}
 
             {/* Scrubbable Advantage Chart */}
             <div className="max-w-[600px] mx-auto lg:mx-0">

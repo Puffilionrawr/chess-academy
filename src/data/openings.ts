@@ -749,3 +749,62 @@ export function getOpeningBookStats(): {
     uniquePositions: idx.positionHashes.size,
   };
 }
+
+export type EcoVolumeFilter = 'all' | 'A' | 'B' | 'C' | 'D' | 'E';
+
+/**
+ * Searches across all 3,911+ verified ECO opening lines by ECO code, English/Indonesian name,
+ * or SAN move sequence, ranked so exact ECO matches and canonical lines appear first.
+ */
+export function searchEcoOpenings(
+  rawQuery: string,
+  volume: EcoVolumeFilter = 'all',
+  limit = 24
+): OpeningEntry[] {
+  const idx = getEcoIndex();
+  const q = rawQuery.trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+
+  const scored: Array<{ entry: OpeningEntry; score: number }> = [];
+
+  for (const entry of idx.allEntries) {
+    if (volume !== 'all' && !entry.eco.startsWith(volume)) continue;
+
+    if (tokens.length === 0) {
+      // When browsing by volume without a search term, prioritize curated & shorter canonical entries
+      const isCurated = idx.curatedByMoves.has(entry.moves) ? 100 : 0;
+      const plyLen = entry.moves.split(' ').length;
+      scored.push({ entry, score: isCurated - plyLen });
+      continue;
+    }
+
+    const ecoLow = entry.eco.toLowerCase();
+    const nameLow = entry.name.toLowerCase();
+    const idLow = entry.indonesianName.toLowerCase();
+    const movesLow = entry.moves.toLowerCase();
+    const combined = `${ecoLow} ${nameLow} ${idLow} ${movesLow}`;
+
+    let allMatch = true;
+    for (const tok of tokens) {
+      if (!combined.includes(tok)) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (!allMatch) continue;
+
+    let score = 0;
+    if (ecoLow === q) score += 200;
+    else if (ecoLow.startsWith(q)) score += 120;
+    if (nameLow.startsWith(q) || idLow.startsWith(q)) score += 90;
+    if (idx.curatedByMoves.has(entry.moves)) score += 45;
+    // Prefer cleaner canonical depth (4-10 plies) over ultra-obscure 1-move or 20-ply lines
+    const plyLen = entry.moves.split(' ').length;
+    score -= Math.abs(plyLen - 6) * 1.5;
+
+    scored.push({ entry, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.entry.eco.localeCompare(b.entry.eco));
+  return scored.slice(0, limit).map((s) => s.entry);
+}
