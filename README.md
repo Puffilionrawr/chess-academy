@@ -31,8 +31,8 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terst
    - Deteksi kelemahan deterministik (opening rentan, manajemen waktu, ketimpangan warna, panjang partai, streak/tilt, gap rating) plus **Scan Blunder Stockfish WASM** opsional pada sampel kekalahan terbaru.
    - Ringkasan & strategi persiapan disusun oleh **Gemini API** (dengan fallback deterministik saat offline/tanpa API key) serta mendukung ekspor laporan ke **Markdown (`.md`)** dan **PDF** (`@media print`).
 
-6. **Akademi Interaktif (16 Modul / 32 Latihan)** & **Tema UI Dinamis**
-   - 16 modul terkurasi (139 demonstrasi + 32 latihan praktik terverifikasi) serta 3 tema papan yang menyelaraskan seluruh warna UI (*Turnamen Hijau*, *Kayu Klasik*, *Modern Biru*) dan panah kalkulasi klik-kanan.
+6. **Akademi Interaktif (24 Modul / 48 Latihan)** & **Tema UI Dinamis**
+   - 24 modul terkurasi lintas Pembukaan (7), Taktik (6), Strategi Middlegame (6), dan Endgame (5) dengan 48 latihan praktik terverifikasi (`chess.js`), serta 3 tema papan yang menyelaraskan seluruh warna UI (*Turnamen Hijau*, *Kayu Klasik*, *Modern Biru*) dan panah kalkulasi klik-kanan.
 
 ## Menjalankan & Memverifikasi Secara Lokal
 
