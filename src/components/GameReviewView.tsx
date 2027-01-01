@@ -54,9 +54,11 @@ import {
   PIECE_NAMES_ID,
   formatEngineScore,
 } from '../utils/chessHelpers';
+import { computeMaterialSummary } from '../utils/material';
 import { AdvantageChart } from './AdvantageChart';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
 import { EvalBar } from './EvalBar';
+import { CapturedPiecesInline } from './MaterialStrip';
 
 interface GameReviewViewProps {
   game: ScoutedGame;
@@ -337,6 +339,18 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
   const viewedMoveIsAnalyzed = viewPly > 0 && viewPly <= analyzedCount;
   const displayedFen = viewPly === 0 ? startFen : viewedMove?.fenAfter ?? startFen;
+
+  const materialSummary = useMemo(
+    () =>
+      computeMaterialSummary({
+        currentFen: displayedFen,
+        startFen,
+        uciMoves: moves.slice(0, viewPly).map((m) => m.uci),
+      }),
+    [displayedFen, startFen, moves, viewPly]
+  );
+  const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
+  const bottomColor: PieceColor = orientation;
 
   // Hide active best-move hint overlay when navigating to another ply; reload from cache if user toggles it on
   useEffect(() => {
@@ -825,6 +839,12 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                       </span>
                     )}
                   </div>
+                  <div className="mt-1">
+                    <CapturedPiecesInline
+                      side={materialSummary[topColor]}
+                      opponentBoardPoints={materialSummary[bottomColor].boardPoints}
+                    />
+                  </div>
                 </div>
               </div>
               <div className="text-right shrink-0">
@@ -881,6 +901,12 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                         Target
                       </span>
                     )}
+                  </div>
+                  <div className="mt-1">
+                    <CapturedPiecesInline
+                      side={materialSummary[bottomColor]}
+                      opponentBoardPoints={materialSummary[topColor].boardPoints}
+                    />
                   </div>
                 </div>
               </div>

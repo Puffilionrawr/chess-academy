@@ -16,6 +16,7 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terst
 
 2. **Premove & Aturan Resmi FIDE (`src/components/ChessBoard.tsx` + `src/utils/fideRules.ts`)**
    - **Premove**: jadwalkan langkah saat lawan sedang berpikir (klik atau drag, klik-kanan/Esc untuk membatalkan), otomatis dieksekusi jika legal setelah balasan lawan.
+   - **Poin Materi & Bidak Lawan Tertangkap (`src/utils/material.ts`, `src/components/MaterialStrip.tsx`)**: tampil seragam di seluruh layar berpapan (Bermain, Review, Kustom, Explorer, Akademi) dengan nilai klasik Pion +1, Kuda/Gajah +3, Benteng +5, Menteri +9, ikon bidak lawan yang didapat, total poin didapat, serta indikator keunggulan materi bersih (`Unggul +N`).
    - **Aturan Remis FIDE Lengkap**: Pat (Pasal 5.2.1), Posisi Mati / materi tidak cukup termasuk Gajah sewarna (Pasal 5.2.2), klaim remis Pengulangan 3 Kali (Pasal 9.2) & Aturan 50 Langkah (Pasal 9.3), serta remis otomatis Pengulangan 5 Kali (Pasal 9.6.1) & Aturan 75 Langkah (Pasal 9.6.2) dengan skakmat tetap menjadi prioritas utama.
 
 3. **Hybrid AI Coach + Pelacak Token Lokal (`src/services/geminiCoach.ts`)**
@@ -49,5 +50,6 @@ npm run verify:fide
 npm run verify:classifier
 npm run verify:scouting
 npm run verify:editor
+npm run verify:material
 npm run build
 ```

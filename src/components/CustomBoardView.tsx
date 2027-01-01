@@ -45,9 +45,11 @@ import {
   validateCustomPosition,
 } from '../utils/boardEditor';
 import { PIECE_NAMES_ID, formatEngineScore } from '../utils/chessHelpers';
+import { computeMaterialSummary } from '../utils/material';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
 import { ChessPieceSvg } from './ChessPieces';
 import { EvalBar } from './EvalBar';
+import { MaterialStrip } from './MaterialStrip';
 
 interface CustomBoardViewProps {
   boardTheme: BoardTheme;
@@ -528,6 +530,18 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
   const displayRanks = orientation === 'w' ? EDITOR_RANKS : [...EDITOR_RANKS].reverse();
   const displayFiles = orientation === 'w' ? EDITOR_FILES : [...EDITOR_FILES].reverse();
 
+  const materialSummary = useMemo(
+    () =>
+      computeMaterialSummary({
+        currentFen: activeFen,
+        startFen: validation.valid ? validation.fen : undefined,
+        uciMoves: mode === 'play' ? sandboxMoves.map((m) => m.uci) : undefined,
+      }),
+    [activeFen, validation.valid, validation.fen, mode, sandboxMoves]
+  );
+  const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
+  const bottomColor: PieceColor = orientation;
+
   const isToolActive = (check: EditorTool): boolean => {
     if (activeTool.kind !== check.kind) return false;
     if (activeTool.kind === 'piece' && check.kind === 'piece') {
@@ -765,6 +779,14 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
             </div>
           )}
 
+          {/* Top Material Strip */}
+          <MaterialStrip
+            side={materialSummary[topColor]}
+            opponentBoardPoints={materialSummary[bottomColor].boardPoints}
+            showBoardPointsFallback
+            className="max-w-[600px] mx-auto lg:mx-0"
+          />
+
           {/* EvalBar + Board Row */}
           <div className="flex items-stretch gap-2.5 max-w-[600px] mx-auto lg:mx-0">
             <div className="shrink-0">
@@ -936,6 +958,14 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
               )}
             </div>
           </div>
+
+          {/* Bottom Material Strip */}
+          <MaterialStrip
+            side={materialSummary[bottomColor]}
+            opponentBoardPoints={materialSummary[topColor].boardPoints}
+            showBoardPointsFallback
+            className="max-w-[600px] mx-auto lg:mx-0"
+          />
 
           {/* Board Control Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 max-w-[600px] mx-auto lg:mx-0">

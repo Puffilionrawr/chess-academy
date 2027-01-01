@@ -66,6 +66,7 @@ import {
   scoreToSideWinPct,
 } from './utils/chessHelpers';
 import { evaluateFideStatus } from './utils/fideRules';
+import { computeMaterialSummary } from './utils/material';
 import {
   type AcademyProgress,
   deleteSavedGame,
@@ -81,6 +82,7 @@ import { ChessBoard } from './components/ChessBoard';
 import { CoachPanel } from './components/CoachPanel';
 import { ConfirmModal } from './components/ConfirmModal';
 import { EvalBar } from './components/EvalBar';
+import { CapturedPiecesInline } from './components/MaterialStrip';
 
 const AcademyView = lazy(() =>
   import('./components/AcademyView').then((m) => ({ default: m.AcademyView }))
@@ -324,6 +326,17 @@ export function App() {
     () => (gameStartFen === START_FEN ? detectOpening(sanHistoryUpToView, displayedFen) : null),
     [gameStartFen, sanHistoryUpToView, displayedFen]
   );
+
+  const materialSummary = useMemo(
+    () =>
+      computeMaterialSummary({
+        currentFen: displayedFen,
+        startFen: gameStartFen,
+        uciMoves: moves.slice(0, viewPly).map((m) => m.uci),
+      }),
+    [displayedFen, gameStartFen, moves, viewPly]
+  );
+  const opponentColor: PieceColor = playerColor === 'w' ? 'b' : 'w';
 
   const selectedCoachMove = useMemo(() => {
     if (moves.length === 0) return null;
@@ -1854,7 +1867,7 @@ export function App() {
                     <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-accent">
                       <Cpu className="w-4 h-4" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-xs sm:text-sm font-bold text-white">
                         Stockfish {difficulty.name}{' '}
                         <span className="text-slate-400 font-mono text-xs">(~{difficulty.elo})</span>
@@ -1868,6 +1881,13 @@ export function App() {
                         ) : (
                           difficulty.description
                         )}
+                      </div>
+                      <div className="mt-1">
+                        <CapturedPiecesInline
+                          side={materialSummary[opponentColor]}
+                          opponentBoardPoints={materialSummary[playerColor].boardPoints}
+                          showBoardPointsFallback={gameStartFen !== START_FEN}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1983,7 +2003,7 @@ export function App() {
                     <div className="w-8 h-8 rounded-lg bg-accent-soft border border-accent flex items-center justify-center text-accent-light font-bold text-xs">
                       ANDA
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-xs sm:text-sm font-bold text-white flex flex-wrap items-center gap-2">
                         <span>Pemain ({playerColor === 'w' ? 'Putih' : 'Hitam'})</span>
                         {!gameOverState && liveFideStatus.claim.fullMovesWithoutProgress >= 10 && (
@@ -2005,6 +2025,13 @@ export function App() {
                           : isReviewMode
                           ? 'Mode Review Pasca-Pertandingan'
                           : 'Sedang meninjau riwayat langkah'}
+                      </div>
+                      <div className="mt-1">
+                        <CapturedPiecesInline
+                          side={materialSummary[playerColor]}
+                          opponentBoardPoints={materialSummary[opponentColor].boardPoints}
+                          showBoardPointsFallback={gameStartFen !== START_FEN}
+                        />
                       </div>
                     </div>
                   </div>

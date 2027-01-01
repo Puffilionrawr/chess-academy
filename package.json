@@ -12,6 +12,7 @@
     "verify:classifier": "tsx scripts/verify-classifier.ts",
     "verify:scouting": "tsx scripts/verify-scouting.ts",
     "verify:editor": "tsx scripts/verify-board-editor.ts",
+    "verify:material": "tsx scripts/verify-material.ts",
     "build:eco-book": "tsx scripts/build-eco-book.ts"
   },
   "dependencies": {

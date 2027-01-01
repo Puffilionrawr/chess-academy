@@ -18,9 +18,11 @@ import {
   Trophy,
 } from 'lucide-react';
 import { ACADEMY_LESSONS } from '../data/curriculum';
-import type { AcademyLesson, BoardArrow, LessonCategory, PieceType } from '../types/chess';
+import type { AcademyLesson, BoardArrow, LessonCategory, PieceColor, PieceType } from '../types/chess';
+import { computeMaterialSummary } from '../utils/material';
 import type { AcademyProgress } from '../utils/storage';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
+import { MaterialStrip } from './MaterialStrip';
 
 interface AcademyViewProps {
   progress: AcademyProgress;
@@ -86,6 +88,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
   const [drillIdx, setDrillIdx] = useState(0);
   const [drillFen, setDrillFen] = useState('');
   const [drillPly, setDrillPly] = useState(0); // next expected index in solutionUci (even = player move)
+  const [drillPlayedUcis, setDrillPlayedUcis] = useState<string[]>([]);
   const [drillLastMove, setDrillLastMove] = useState<{ from: string; to: string } | null>(null);
   const [drillStatus, setDrillStatus] = useState<'playing' | 'wrong' | 'solved'>('playing');
   const [drillFeedback, setDrillFeedback] = useState('');
@@ -103,6 +106,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     if (!activeDrill) return;
     setDrillFen(activeDrill.fen);
     setDrillPly(0);
+    setDrillPlayedUcis([]);
     setDrillLastMove(null);
     setDrillStatus('playing');
     setDrillFeedback('');
@@ -144,6 +148,27 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     };
   }, [activeLesson, demoStepIdx]);
 
+  const demoMaterial = useMemo(() => {
+    if (!activeLesson) {
+      return computeMaterialSummary({ currentFen: demoBoardState.fen });
+    }
+    return computeMaterialSummary({
+      currentFen: demoBoardState.fen,
+      startFen: activeLesson.demoStartFen,
+      uciMoves: activeLesson.demoSteps.slice(0, demoStepIdx).map((s) => s.uci),
+    });
+  }, [activeLesson, demoBoardState.fen, demoStepIdx]);
+
+  const drillMaterial = useMemo(() => {
+    const startFen = activeDrill?.fen;
+    const currentFen = drillFen || startFen || new Chess().fen();
+    return computeMaterialSummary({
+      currentFen,
+      startFen,
+      uciMoves: drillPlayedUcis,
+    });
+  }, [activeDrill, drillFen, drillPlayedUcis]);
+
   const totalDrillsCount = useMemo(
     () => ACADEMY_LESSONS.reduce((sum, l) => sum + l.drills.length, 0),
     []
@@ -183,6 +208,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     // Correct player move!
     const nextFenAfterPlayer = chess.fen();
     setDrillFen(nextFenAfterPlayer);
+    setDrillPlayedUcis((prev) => [...prev, playedUci]);
     setDrillLastMove({ from, to });
     setShowHint(false);
 
@@ -212,6 +238,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       });
       if (oppMove) {
         setDrillFen(oppChess.fen());
+        setDrillPlayedUcis((prev) => [...prev, oppUci]);
         setDrillLastMove({ from: oppMove.from, to: oppMove.to });
         setDrillPly(nextOppPly + 1);
       }
@@ -224,6 +251,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     if (!activeDrill) return;
     setDrillFen(activeDrill.fen);
     setDrillPly(0);
+    setDrillPlayedUcis([]);
     setDrillLastMove(null);
     setDrillStatus('playing');
     setDrillFeedback('');
@@ -330,14 +358,35 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
           <div className="lg:col-span-6 xl:col-span-5 space-y-3">
             {tab === 'demo' ? (
               <>
-                <ChessBoard
-                  fen={demoBoardState.fen}
-                  orientation={activeLesson.demoOrientation}
-                  interactive={false}
-                  lastMove={demoBoardState.lastMove}
-                  arrows={demoBoardState.arrows}
-                  theme={boardTheme}
-                />
+                {(() => {
+                  const topCol: PieceColor = activeLesson.demoOrientation === 'w' ? 'b' : 'w';
+                  const botCol: PieceColor = activeLesson.demoOrientation;
+                  const isCustomStart =
+                    activeLesson.demoStartFen.split(' ')[0] !==
+                    'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+                  return (
+                    <>
+                      <MaterialStrip
+                        side={demoMaterial[topCol]}
+                        opponentBoardPoints={demoMaterial[botCol].boardPoints}
+                        showBoardPointsFallback={isCustomStart}
+                      />
+                      <ChessBoard
+                        fen={demoBoardState.fen}
+                        orientation={activeLesson.demoOrientation}
+                        interactive={false}
+                        lastMove={demoBoardState.lastMove}
+                        arrows={demoBoardState.arrows}
+                        theme={boardTheme}
+                      />
+                      <MaterialStrip
+                        side={demoMaterial[botCol]}
+                        opponentBoardPoints={demoMaterial[topCol].boardPoints}
+                        showBoardPointsFallback={isCustomStart}
+                      />
+                    </>
+                  );
+                })()}
                 {/* Demo playback controls */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -398,16 +447,34 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
               </>
             ) : activeDrill ? (
               <>
-                <ChessBoard
-                  fen={drillFen || activeDrill.fen}
-                  orientation={activeDrill.playerColor}
-                  interactive={drillStatus !== 'solved' && drillPly % 2 === 0}
-                  allowedMoveColor={activeDrill.playerColor}
-                  lastMove={drillLastMove}
-                  arrows={showHint ? activeDrill.arrowsOnHint ?? [] : []}
-                  theme={boardTheme}
-                  onMove={handleDrillMove}
-                />
+                {(() => {
+                  const topCol: PieceColor = activeDrill.playerColor === 'w' ? 'b' : 'w';
+                  const botCol: PieceColor = activeDrill.playerColor;
+                  return (
+                    <>
+                      <MaterialStrip
+                        side={drillMaterial[topCol]}
+                        opponentBoardPoints={drillMaterial[botCol].boardPoints}
+                        showBoardPointsFallback
+                      />
+                      <ChessBoard
+                        fen={drillFen || activeDrill.fen}
+                        orientation={activeDrill.playerColor}
+                        interactive={drillStatus !== 'solved' && drillPly % 2 === 0}
+                        allowedMoveColor={activeDrill.playerColor}
+                        lastMove={drillLastMove}
+                        arrows={showHint ? activeDrill.arrowsOnHint ?? [] : []}
+                        theme={boardTheme}
+                        onMove={handleDrillMove}
+                      />
+                      <MaterialStrip
+                        side={drillMaterial[botCol]}
+                        opponentBoardPoints={drillMaterial[topCol].boardPoints}
+                        showBoardPointsFallback
+                      />
+                    </>
+                  );
+                })()}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <button

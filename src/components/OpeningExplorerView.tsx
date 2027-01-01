@@ -60,10 +60,12 @@ import {
   scoreToSideWinPct,
 } from '../utils/chessHelpers';
 import { evaluateFideStatus } from '../utils/fideRules';
+import { computeMaterialSummary } from '../utils/material';
 import { AdvantageChart } from './AdvantageChart';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
 import { ConfirmModal } from './ConfirmModal';
 import { EvalBar } from './EvalBar';
+import { MaterialStrip } from './MaterialStrip';
 
 interface OpeningExplorerViewProps {
   boardTheme: BoardTheme;
@@ -146,6 +148,18 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
     const fens = [rootFen, ...moves.slice(0, viewPly).map((m) => m.fenAfter)];
     return evaluateFideStatus(fens);
   }, [rootFen, moves, viewPly]);
+
+  const materialSummary = useMemo(
+    () =>
+      computeMaterialSummary({
+        currentFen,
+        startFen: rootFen,
+        uciMoves: moves.slice(0, viewPly).map((m) => m.uci),
+      }),
+    [currentFen, rootFen, moves, viewPly]
+  );
+  const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
+  const bottomColor: PieceColor = orientation;
 
   // Accuracy & counts for BOTH White and Black!
   const dualStats = useMemo(() => {
@@ -914,6 +928,13 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             </div>
           )}
 
+          {/* Top Material Strip */}
+          <MaterialStrip
+            side={materialSummary[topColor]}
+            opponentBoardPoints={materialSummary[bottomColor].boardPoints}
+            showBoardPointsFallback={rootFen !== DEFAULT_START_FEN}
+          />
+
           {/* EvalBar + Board */}
           <div className="flex items-stretch gap-2.5">
             <div className="shrink-0">
@@ -937,6 +958,13 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               />
             </div>
           </div>
+
+          {/* Bottom Material Strip */}
+          <MaterialStrip
+            side={materialSummary[bottomColor]}
+            opponentBoardPoints={materialSummary[topColor].boardPoints}
+            showBoardPointsFallback={rootFen !== DEFAULT_START_FEN}
+          />
 
           {/* Board Controls */}
           <div className="ui-surface border rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
