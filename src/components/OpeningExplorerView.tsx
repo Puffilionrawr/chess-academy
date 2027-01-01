@@ -40,6 +40,7 @@ import {
 import { stockfishService } from '../services/stockfishEngine';
 import {
   buildDeterministicCoachText,
+  detectMoveSacrificeAndRecapture,
   extractTacticalFacts,
 } from '../services/tacticalAnalyzer';
 import type {
@@ -54,6 +55,7 @@ import {
   CLASSIFICATION_META,
   classifyMove,
   computeAverageAccuracy,
+  effectiveMoveAccuracyLoss,
   emptyClassificationCounts,
   formatEngineScore,
   scoreToSideCp,
@@ -169,12 +171,17 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
     const blackLosses: number[] = [];
 
     for (const m of moves) {
+      const effLoss = effectiveMoveAccuracyLoss({
+        winProbLoss: m.winProbLoss,
+        allowedMate: m.facts.allowedMate,
+        missedMate: m.facts.missedMate,
+      });
       if (m.color === 'w') {
         whiteCounts[m.classification] = (whiteCounts[m.classification] ?? 0) + 1;
-        whiteLosses.push(m.winProbLoss);
+        whiteLosses.push(effLoss);
       } else {
         blackCounts[m.classification] = (blackCounts[m.classification] ?? 0) + 1;
-        blackLosses.push(m.winProbLoss);
+        blackLosses.push(effLoss);
       }
     }
 
@@ -408,10 +415,16 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               bestMoveSan: beforeAnalysis.bestMoveSan,
             });
 
-            const isSimpleRecapture = res.captured !== undefined && !facts.playerHangingPiecesAfter.some((h) => h.square === res.to);
-            const isSacrifice =
-              !isSimpleRecapture &&
-              facts.playerHangingPiecesAfter.some((h) => h.square === res.to && h.value >= 3);
+            const { isSacrifice, isObviousRecapture } = detectMoveSacrificeAndRecapture({
+              fenBefore,
+              toSquare: res.to,
+              capturedPiece: facts.capturedPiece,
+              playerHangingPiecesAfter: facts.playerHangingPiecesAfter,
+              bestMoveUci: beforeAnalysis.bestMoveUci,
+              afterBestMoveUci: afterAnalysis.bestMoveUci,
+              previousMoveToSquare:
+                baseMoves.length > 0 ? baseMoves[baseMoves.length - 1].to : null,
+            });
 
             const classification = chess.isCheckmate()
               ? 'best'
@@ -424,6 +437,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   evalBeforeWinPct: winBefore,
                   evalAfterWinPct: winAfter,
                   isSacrifice,
+                  isObviousRecapture,
                   wasInCheckBefore,
                   secondBestGapWinPct,
                   secondBestGapCp,

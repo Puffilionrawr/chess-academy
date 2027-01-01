@@ -1,11 +1,16 @@
 import { Chess } from 'chess.js';
 import { isMoveInOpeningBook } from '../data/openings';
 import { stockfishService } from './stockfishEngine';
-import { buildDeterministicCoachText, extractTacticalFacts } from './tacticalAnalyzer';
+import {
+  buildDeterministicCoachText,
+  detectMoveSacrificeAndRecapture,
+  extractTacticalFacts,
+} from './tacticalAnalyzer';
 import type { EngineAnalysis, MoveClassification, MoveRecord, PieceColor } from '../types/chess';
 import {
   classifyMove,
   computeAverageAccuracy,
+  effectiveMoveAccuracyLoss,
   emptyClassificationCounts,
   scoreToSideCp,
   scoreToSideWinPct,
@@ -48,6 +53,7 @@ export interface ParsedPgnGameStep {
   isCheckmate: boolean;
   isDrawAfter: boolean;
   captured: boolean;
+  previousMoveToSquare: string | null;
   sanHistory: string[];
   previousPieceTargetsInOpening: string[];
 }
@@ -131,6 +137,7 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
       isCheckmate: replay.isCheckmate(),
       isDrawAfter: replay.isDraw(),
       captured: moved.captured !== undefined,
+      previousMoveToSquare: i > 0 ? verboseMoves[i - 1].to : null,
       sanHistory: [...runningSan],
       previousPieceTargetsInOpening: prevTargets,
     };
@@ -236,11 +243,15 @@ export function buildReviewedMoveRecord(params: {
     bestMoveSan: beforeAnalysis.bestMoveSan,
   });
 
-  const isSimpleRecapture =
-    step.captured && !facts.playerHangingPiecesAfter.some((h) => h.square === step.to);
-  const isSacrifice =
-    !isSimpleRecapture &&
-    facts.playerHangingPiecesAfter.some((h) => h.square === step.to && h.value >= 3);
+  const { isSacrifice, isObviousRecapture } = detectMoveSacrificeAndRecapture({
+    fenBefore: step.fenBefore,
+    toSquare: step.to,
+    capturedPiece: facts.capturedPiece,
+    playerHangingPiecesAfter: facts.playerHangingPiecesAfter,
+    bestMoveUci: beforeAnalysis.bestMoveUci,
+    afterBestMoveUci: afterAnalysis.bestMoveUci,
+    previousMoveToSquare: step.previousMoveToSquare,
+  });
 
   const classification = step.isCheckmate
     ? 'best'
@@ -253,6 +264,7 @@ export function buildReviewedMoveRecord(params: {
         evalBeforeWinPct: winBefore,
         evalAfterWinPct: winAfter,
         isSacrifice,
+        isObviousRecapture,
         wasInCheckBefore: step.wasInCheckBefore,
         secondBestGapWinPct,
         secondBestGapCp,
@@ -319,12 +331,17 @@ export function computeDualPlayerReviewStats(
   const limit = Math.min(moves.length, analyzedCount);
   for (let i = 0; i < limit; i++) {
     const m = moves[i];
+    const effLoss = effectiveMoveAccuracyLoss({
+      winProbLoss: m.winProbLoss,
+      allowedMate: m.facts.allowedMate,
+      missedMate: m.facts.missedMate,
+    });
     if (m.color === 'w') {
       whiteCounts[m.classification] = (whiteCounts[m.classification] ?? 0) + 1;
-      whiteLosses.push(m.winProbLoss);
+      whiteLosses.push(effLoss);
     } else {
       blackCounts[m.classification] = (blackCounts[m.classification] ?? 0) + 1;
-      blackLosses.push(m.winProbLoss);
+      blackLosses.push(effLoss);
     }
   }
 

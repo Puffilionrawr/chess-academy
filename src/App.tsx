@@ -37,6 +37,7 @@ import {
 import { stockfishService } from './services/stockfishEngine';
 import {
   buildDeterministicCoachText,
+  detectMoveSacrificeAndRecapture,
   extractTacticalFacts,
   findHangingPieces,
 } from './services/tacticalAnalyzer';
@@ -61,6 +62,7 @@ import {
   PIECE_NAMES_ID,
   classifyMove,
   computeAverageAccuracy,
+  effectiveMoveAccuracyLoss,
   emptyClassificationCounts,
   formatEngineScore,
   scoreToSideCp,
@@ -388,7 +390,13 @@ export function App() {
     for (const m of moves) {
       if (!m.isPlayerMove || m.provisional) continue;
       counts[m.classification] = (counts[m.classification] ?? 0) + 1;
-      losses.push(m.winProbLoss);
+      losses.push(
+        effectiveMoveAccuracyLoss({
+          winProbLoss: m.winProbLoss,
+          allowedMate: m.facts.allowedMate,
+          missedMate: m.facts.missedMate,
+        })
+      );
     }
     return {
       accuracy: computeAverageAccuracy(losses),
@@ -411,7 +419,13 @@ export function App() {
       for (const m of finalMoves) {
         if (!m.isPlayerMove || m.provisional) continue;
         counts[m.classification] = (counts[m.classification] ?? 0) + 1;
-        losses.push(m.winProbLoss);
+        losses.push(
+          effectiveMoveAccuracyLoss({
+            winProbLoss: m.winProbLoss,
+            allowedMate: m.facts.allowedMate,
+            missedMate: m.facts.missedMate,
+          })
+        );
       }
       const isCustomStart = gameStartFenRef.current !== START_FEN;
       const op = !isCustomStart ? detectOpening(finalMoves.map((m) => m.san)) : null;
@@ -1060,12 +1074,16 @@ export function App() {
             bestMoveSan: beforeAnalysis.bestMoveSan,
           });
 
-          const isSimpleRecapture =
-            moveResult.captured !== undefined &&
-            !facts.playerHangingPiecesAfter.some((h) => h.square === to);
-          const isSacrifice =
-            !isSimpleRecapture &&
-            facts.playerHangingPiecesAfter.some((h) => h.square === to && h.value >= 3);
+          const { isSacrifice, isObviousRecapture } = detectMoveSacrificeAndRecapture({
+            fenBefore,
+            toSquare: to,
+            capturedPiece: facts.capturedPiece,
+            playerHangingPiecesAfter: facts.playerHangingPiecesAfter,
+            bestMoveUci: beforeAnalysis.bestMoveUci,
+            afterBestMoveUci: afterAnalysis.bestMoveUci,
+            previousMoveToSquare:
+              currentSnapshot.length > 0 ? currentSnapshot[currentSnapshot.length - 1].to : null,
+          });
 
           const classification = chess.isCheckmate()
             ? 'best'
@@ -1078,6 +1096,7 @@ export function App() {
                 evalBeforeWinPct: winBefore,
                 evalAfterWinPct: winAfter,
                 isSacrifice,
+                isObviousRecapture,
                 wasInCheckBefore,
                 secondBestGapWinPct,
                 secondBestGapCp,

@@ -295,12 +295,39 @@ export function winLossToMoveAccuracy(winProbLoss: number): number {
 }
 
 /**
+ * Effective Expected-Points loss used for aggregate accuracy scoring.
+ * Prevents catastrophic blunders (such as walking into forced mate from an already
+ * losing position where raw EP drop is tiny) from receiving artificially inflated accuracy.
+ */
+export function effectiveMoveAccuracyLoss(params: {
+  winProbLoss: number;
+  allowedMate?: boolean;
+  missedMate?: boolean;
+}): number {
+  const base = Math.max(0, params.winProbLoss);
+  if (params.allowedMate) {
+    return Math.max(base, 55);
+  }
+  if (params.missedMate) {
+    return Math.max(base, 25);
+  }
+  return base;
+}
+
+/**
  * Compute aggregate accuracy for a list of moves by a player.
+ * Uses a 50/50 blend of arithmetic mean and harmonic mean (similar to Lichess / CAPS2)
+ * so catastrophic blunders meaningfully impact the overall accuracy score instead of
+ * being washed out by routine moves.
  */
 export function computeAverageAccuracy(winLosses: number[]): number {
   if (winLosses.length === 0) return 100;
-  const sum = winLosses.reduce((acc, loss) => acc + winLossToMoveAccuracy(loss), 0);
-  return Math.round((sum / winLosses.length) * 10) / 10;
+  const moveAccs = winLosses.map(winLossToMoveAccuracy);
+  const arith = moveAccs.reduce((acc, a) => acc + a, 0) / moveAccs.length;
+  const harmonic =
+    moveAccs.length / moveAccs.reduce((acc, a) => acc + 1 / Math.max(4, a), 0);
+  const blended = Math.max(0, Math.min(100, (arith + harmonic) / 2));
+  return Math.round(blended * 10) / 10;
 }
 
 export interface ClassifyMoveInput {
@@ -315,8 +342,10 @@ export interface ClassifyMoveInput {
   evalBeforeWinPct: number;
   /** Player's expected points (0..100) AFTER move */
   evalAfterWinPct: number;
-  /** True non-recapture piece sacrifice */
+  /** True non-recapture piece sacrifice (active or passive) */
   isSacrifice?: boolean;
+  /** Obvious direct recapture on the square the opponent just moved to (excluded from Great Move) */
+  isObviousRecapture?: boolean;
   /** Was the moving side already in check before this move (forced escape is not Brilliant) */
   wasInCheckBefore?: boolean;
   /** Expected Points gap between PV #1 and PV #2 (0..100) */
@@ -353,6 +382,7 @@ export function classifyMove(input: ClassifyMoveInput): MoveClassification {
     evalBeforeWinPct,
     evalAfterWinPct,
     isSacrifice = false,
+    isObviousRecapture = false,
     wasInCheckBefore = false,
     secondBestGapWinPct = 0,
     secondBestGapCp = 0,
@@ -374,23 +404,24 @@ export function classifyMove(input: ClassifyMoveInput): MoveClassification {
     return 'best';
   }
 
-  // Brilliant (!!): genuine sacrifice, not escaping check, not already completely winning (> 88% EP),
+  // Brilliant (!!): genuine active or passive sacrifice, not escaping check, not already completely trivial (> 95% EP / +8 or forced mate),
   // keeps at least rough equality (>= 45% EP), and stands clearly ahead or maintains winning initiative
   if (
     (isExactBest || winProbLoss <= 2.0) &&
     isSacrifice &&
     !wasInCheckBefore &&
-    evalBeforeWinPct < 88 &&
+    evalBeforeWinPct < 95 &&
     evalAfterWinPct >= 45 &&
     (secondBestGapWinPct >= 6 || secondBestGapCp >= 90 || evalAfterWinPct >= 62)
   ) {
     return 'brilliant';
   }
 
-  // Great Move (!): critical only-move where PV #2 drops sharply (>= 14% EP or >= 180 cp worse)
+  // Great Move (!): critical non-recapture only-move where PV #2 drops sharply (>= 14% EP or >= 180 cp worse)
   // in a non-trivial position (not already completely winning > 92% or completely lost < 35%)
   if (
     (isExactBest || winProbLoss <= 1.0) &&
+    !isObviousRecapture &&
     evalBeforeWinPct < 92 &&
     evalAfterWinPct >= 35 &&
     (secondBestGapWinPct >= 14 || secondBestGapCp >= 180)

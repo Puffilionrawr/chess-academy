@@ -356,6 +356,97 @@ export function extractTacticalFacts(params: {
   };
 }
 
+export interface MoveSacrificeAnalysis {
+  /** Direct recapture on the square the opponent just moved to (excluded from Great Move false positives) */
+  isObviousRecapture: boolean;
+  /** Genuine active OR passive piece sacrifice (offering >= 2 points of net material) */
+  isSacrifice: boolean;
+  /** Whether the sacrifice is a passive/counter-attack sacrifice on another square */
+  isPassiveSacrifice: boolean;
+}
+
+/**
+ * Determines whether a played move is an obvious recapture or a genuine piece sacrifice:
+ * - Active sacrifice: moving a piece onto a hanging square with net material risk >= 2
+ *   (e.g. Ne3+, Nxf7, Bxh7+, Rxc3, but NOT an equal 3-for-3 trade like Bxa3).
+ * - Passive / counter-attack sacrifice: leaving another mobile piece worth >= 3 hanging
+ *   without capturing equal/higher material when EITHER:
+ *   (P1) the opponent's best engine reply (`afterBestMoveUci`) actually captures that hanging
+ *        piece (proving the piece is genuinely sacrificed in the PV, e.g. 19...Ba4 -> 20.Bxg4), OR
+ *   (P2) the piece newly became hanging on THIS move (e.g. moving a defender away for a deadly
+ *        counter-threat that forces the opponent to decline the sacrifice).
+ */
+export function detectMoveSacrificeAndRecapture(params: {
+  fenBefore: string;
+  toSquare: string;
+  capturedPiece: PieceType | null;
+  playerHangingPiecesAfter: HangingPieceInfo[];
+  bestMoveUci: string | null;
+  afterBestMoveUci?: string | null;
+  previousMoveToSquare?: string | null;
+}): MoveSacrificeAnalysis {
+  const {
+    fenBefore,
+    toSquare,
+    capturedPiece,
+    playerHangingPiecesAfter,
+    bestMoveUci,
+    afterBestMoveUci = null,
+    previousMoveToSquare = null,
+  } = params;
+
+  const capturedVal = capturedPiece ? PIECE_VALUES[capturedPiece] : 0;
+  const hangingOnDest = playerHangingPiecesAfter.find((h) => h.square === toSquare);
+
+  const isActiveSacrifice =
+    hangingOnDest !== undefined &&
+    hangingOnDest.value >= 3 &&
+    hangingOnDest.value - capturedVal >= 2;
+
+  let isPassiveSacrifice = false;
+  if (!isActiveSacrifice) {
+    const candidates = playerHangingPiecesAfter.filter(
+      (h) => h.square !== toSquare && h.value >= 3 && h.value - capturedVal >= 2
+    );
+    if (candidates.length > 0) {
+      const beforeChess = new Chess(fenBefore);
+      const movingColor = beforeChess.turn();
+      const beforeHangingSquares = new Set(
+        findHangingPieces(beforeChess, movingColor).map((h) => h.square)
+      );
+      const oppBestTarget =
+        afterBestMoveUci && afterBestMoveUci.length >= 4 ? afterBestMoveUci.slice(2, 4) : null;
+
+      isPassiveSacrifice = candidates.some((h) => {
+        const wasMobile = beforeChess.moves({ square: h.square as Square }).length > 0;
+        if (!wasMobile) return false;
+        const acceptedInPv = oppBestTarget === h.square;
+        const newlyExposedAndEndorsed =
+          !beforeHangingSquares.has(h.square) &&
+          !(bestMoveUci && bestMoveUci.startsWith(h.square));
+        return acceptedInPv || newlyExposedAndEndorsed;
+      });
+    }
+  }
+
+  const isSacrifice = isActiveSacrifice || isPassiveSacrifice;
+
+  let isObviousRecapture = false;
+  if (capturedPiece !== null && !isSacrifice) {
+    if (previousMoveToSquare) {
+      isObviousRecapture = previousMoveToSquare === toSquare;
+    } else {
+      isObviousRecapture = hangingOnDest === undefined && capturedVal >= 3;
+    }
+  }
+
+  return {
+    isObviousRecapture,
+    isSacrifice,
+    isPassiveSacrifice,
+  };
+}
+
 /**
  * Generates an accurate, grounded Indonesian explanation directly from Stockfish evaluation and TacticalFacts.
  * Works 100% offline with zero hallucination and serves as immediate feedback before/without Gemini API.
@@ -404,7 +495,9 @@ export function buildDeterministicCoachText(params: {
   }
 
   if (classification === 'brilliant') {
-    parts.push(`Langkah brilian ${san}! Kamu menemukan pengorbanan terbaik yang menjaga atau meningkatkan keunggulan posisi (${scoreBeforeStr} -> ${scoreAfterStr}).`);
+    const sacLabel =
+      bestMoveSan && bestMoveSan !== san ? 'pengorbanan taktis tajam' : 'pengorbanan terbaik';
+    parts.push(`Langkah brilian ${san}! Kamu menemukan ${sacLabel} yang menjaga atau meningkatkan keunggulan posisi (${scoreBeforeStr} -> ${scoreAfterStr}).`);
   } else if (classification === 'great') {
     parts.push(`Langkah hebat (${san})! Ini adalah satu-satunya langkah kritis yang mempertahankan atau memenangkan posisi (${scoreBeforeStr} -> ${scoreAfterStr}).`);
   } else if (classification === 'best' || classification === 'excellent') {
