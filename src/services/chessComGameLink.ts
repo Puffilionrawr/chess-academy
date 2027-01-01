@@ -19,12 +19,17 @@ export interface ParsedChessComGameUrl {
   gameId: string;
   gameType: 'live' | 'daily' | 'any';
   canonicalUrl: string;
+  /** Primary username hint (from `?username=` query param or Share `UserA vs UserB` text) */
   usernameHint: string | null;
+  /** All extracted candidate usernames ordered by confidence */
+  usernameHints: string[];
+  /** True when the URL was extracted from surrounding noisy text/chat/Share message */
+  extractedFromText: boolean;
 }
 
 export type ParseGameUrlResult =
   | { ok: true; data: ParsedChessComGameUrl }
-  | { ok: false; error: string };
+  | { ok: false; error: string; looksLikePgn?: boolean; isProfileLink?: boolean };
 
 export interface SavedLinkReviewItem {
   id: string;
@@ -45,113 +50,280 @@ export type ResolveGameLinkResult =
   | {
       ok: false;
       needsUsername: boolean;
+      looksLikePgn?: boolean;
+      isProfileLink?: boolean;
       parsed?: ParsedChessComGameUrl;
       error: string;
     };
 
+const MAX_LINK_INPUT_LENGTH = 20_000;
+
+const IGNORED_VS_WORDS = new Set([
+  'chess',
+  'game',
+  'live',
+  'daily',
+  'review',
+  'putih',
+  'hitam',
+  'white',
+  'black',
+  'player',
+  'bot',
+  'http',
+  'https',
+  'www',
+  'com',
+]);
+
+function looksLikeRawPgn(text: string): boolean {
+  if (/\[(Event|Site|White|Black|Result|FEN|ECO)\s+"[^"]*"\]/i.test(text)) {
+    return true;
+  }
+  return /\b1\.\s*(?:[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8]|O-O)(?:\+|#)?\s+(?:[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8]|O-O)/i.test(
+    text
+  );
+}
+
+function stripTrailingPunctuation(token: string): string {
+  return token.replace(/[.,;:!?)\]}"'>]+$/g, '').replace(/^[(\[{"'<]+/g, '');
+}
+
 /**
- * Parses any standard Chess.com game URL format into a gameId, type (live/daily/any),
- * canonical URL, and optional `?username=` hint if present in the query string.
+ * Extracts all URL-like tokens (including schemeless `chess.com/...`) from arbitrary noisy text.
+ */
+function extractCandidateUrlTokens(text: string): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  const add = (raw: string) => {
+    const cleaned = stripTrailingPunctuation(raw.trim());
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    results.push(cleaned);
+  };
+
+  // 1. Explicit http(s):// URLs anywhere in text
+  const httpMatches = text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? [];
+  for (const m of httpMatches) add(m);
+
+  // 2. Schemeless chess.com/... links anywhere in text
+  const chessComRegex = /(?:^|[\s(\[{"'<-])((?:[a-z0-9-]+\.)?chess\.com\/[^\s<>"'`]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = chessComRegex.exec(text)) !== null) {
+    if (match[1]) add(`https://${match[1]}`);
+  }
+
+  return results;
+}
+
+/**
+ * Extracts candidate player usernames from Chess.com mobile Share messages or chat text
+ * (e.g. "Check out this #chess game: TheGreatTomo vs BestKnightAsia - https://...").
+ */
+function extractVsUsernameHints(text: string): string[] {
+  const withoutUrls = text.replace(/https?:\/\/\S+/gi, ' ').replace(/(?:www\.)?chess\.com\/\S+/gi, ' ');
+  const hints: string[] = [];
+  const seen = new Set<string>();
+  const vsRegex = /\b([a-zA-Z0-9][a-zA-Z0-9_-]{2,24})\s+vs\.?\s+([a-zA-Z0-9][a-zA-Z0-9_-]{2,24})\b/gi;
+
+  let m: RegExpExecArray | null;
+  while ((m = vsRegex.exec(withoutUrls)) !== null) {
+    for (const rawName of [m[1], m[2]]) {
+      const lower = rawName.toLowerCase();
+      if (IGNORED_VS_WORDS.has(lower) || /^\d+$/.test(lower) || seen.has(lower)) continue;
+      seen.add(lower);
+      hints.push(lower);
+    }
+  }
+  return hints;
+}
+
+/**
+ * Parses a Chess.com game URL cleanly even when embedded inside noisy chat text,
+ * trailing punctuation, or Chess.com mobile Share messages.
+ * Also detects accidentally pasted raw PGN or Chess.com profile links.
  */
 export function parseChessComGameUrl(rawInput: string): ParseGameUrlResult {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return {
       ok: false,
-      error: 'Masukkan tautan game Chess.com terlebih dahulu (contoh: https://www.chess.com/game/live/123456789).',
+      error:
+        'Masukkan tautan game Chess.com terlebih dahulu (contoh: https://www.chess.com/game/live/123456789).',
     };
   }
 
-  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  let parsed: URL;
-  try {
-    parsed = new URL(normalized);
-  } catch {
+  if (trimmed.length > MAX_LINK_INPUT_LENGTH) {
     return {
       ok: false,
-      error: 'Format tautan tidak valid. Tempel tautan lengkap seperti https://www.chess.com/game/live/123456789.',
+      error: 'Teks terlalu panjang. Tempel tautan game Chess.com saja (atau gunakan tab "Tempel PGN").',
     };
   }
 
-  const host = parsed.hostname.toLowerCase();
-  if (host !== 'chess.com' && !host.endsWith('.chess.com')) {
+  const candidateTokens = extractCandidateUrlTokens(trimmed);
+  // Fallback: if no explicit http/chess.com substring matched, try whole trimmed input if it has no whitespace
+  if (candidateTokens.length === 0 && !/\s/.test(trimmed) && trimmed.includes('.')) {
+    candidateTokens.push(
+      /^https?:\/\//i.test(trimmed) ? stripTrailingPunctuation(trimmed) : `https://${stripTrailingPunctuation(trimmed)}`
+    );
+  }
+
+  let sawChessComHost = false;
+  let sawProfileUrl = false;
+  let sawOtherHost = false;
+
+  for (const token of candidateTokens) {
+    let parsed: URL;
+    try {
+      parsed = new URL(token);
+    } catch {
+      continue;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'chess.com' && !host.endsWith('.chess.com')) {
+      sawOtherHost = true;
+      continue;
+    }
+    sawChessComHost = true;
+
+    const segments = parsed.pathname
+      .split('/')
+      .map((s) => {
+        try {
+          return decodeURIComponent(s).trim().toLowerCase();
+        } catch {
+          return s.trim().toLowerCase();
+        }
+      })
+      .filter(Boolean);
+
+    if (segments[0] === 'member' || segments[0] === 'players') {
+      sawProfileUrl = true;
+    }
+
+    let gameId: string | null = null;
+    let gameType: 'live' | 'daily' | 'any' = 'any';
+
+    // Supported patterns:
+    // /game/live/123456789
+    // /game/daily/123456789
+    // /live/game/123456789
+    // /daily/game/123456789
+    // /analysis/game/live/123456789
+    // /analysis/game/daily/123456789
+    // /game/123456789
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (seg === 'live' && segments[i + 1] && /^\d+$/.test(segments[i + 1])) {
+        gameType = 'live';
+        gameId = segments[i + 1];
+        break;
+      }
+      if (seg === 'daily' && segments[i + 1] && /^\d+$/.test(segments[i + 1])) {
+        gameType = 'daily';
+        gameId = segments[i + 1];
+        break;
+      }
+      if (
+        (seg === 'live' || seg === 'daily') &&
+        segments[i + 1] === 'game' &&
+        segments[i + 2] &&
+        /^\d+$/.test(segments[i + 2])
+      ) {
+        gameType = seg;
+        gameId = segments[i + 2];
+        break;
+      }
+      if (seg === 'game' && segments[i + 1] && /^\d+$/.test(segments[i + 1])) {
+        gameType = 'any';
+        gameId = segments[i + 1];
+        break;
+      }
+    }
+
+    if (gameId) {
+      const rawUserParam =
+        parsed.searchParams.get('username') ||
+        parsed.searchParams.get('player') ||
+        parsed.searchParams.get('user');
+      const parsedUser = rawUserParam ? parseChessComInput(rawUserParam) : null;
+
+      const usernameHints: string[] = [];
+      const seenHints = new Set<string>();
+      const pushHint = (u: string | null) => {
+        if (!u) return;
+        const lower = u.toLowerCase();
+        if (!seenHints.has(lower)) {
+          seenHints.add(lower);
+          usernameHints.push(lower);
+        }
+      };
+
+      pushHint(parsedUser && parsedUser.ok ? parsedUser.username : null);
+      for (const vsUser of extractVsUsernameHints(trimmed)) {
+        pushHint(vsUser);
+      }
+
+      const canonicalType = gameType === 'daily' ? 'daily' : 'live';
+      const canonicalUrl = `https://www.chess.com/game/${canonicalType}/${gameId}`;
+      const normalizedRaw = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      const extractedFromText = normalizedRaw.replace(/\/+$/, '') !== token.replace(/\/+$/, '');
+
+      return {
+        ok: true,
+        data: {
+          gameId,
+          gameType,
+          canonicalUrl,
+          usernameHint: usernameHints[0] ?? null,
+          usernameHints,
+          extractedFromText,
+        },
+      };
+    }
+  }
+
+  // No valid Chess.com game URL found — return the sharpest contextual diagnosis
+  if (looksLikeRawPgn(trimmed)) {
     return {
       ok: false,
-      error: 'Tautan harus berasal dari domain chess.com. Untuk partai dari situs lain (seperti Lichess), gunakan tab "Tempel PGN".',
+      looksLikePgn: true,
+      error:
+        'Teks ini terlihat seperti notasi PGN, bukan tautan game Chess.com. Klik "Review sebagai PGN" di bawah untuk langsung menganalisisnya.',
     };
   }
 
-  const segments = parsed.pathname
-    .split('/')
-    .map((s) => decodeURIComponent(s).trim().toLowerCase())
-    .filter(Boolean);
-
-  let gameId: string | null = null;
-  let gameType: 'live' | 'daily' | 'any' = 'any';
-
-  // Supported patterns:
-  // /game/live/123456789
-  // /game/daily/123456789
-  // /live/game/123456789
-  // /daily/game/123456789
-  // /analysis/game/live/123456789
-  // /analysis/game/daily/123456789
-  // /game/123456789
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
-    if (seg === 'live' && segments[i + 1] && /^\d+$/.test(segments[i + 1])) {
-      gameType = 'live';
-      gameId = segments[i + 1];
-      break;
-    }
-    if (seg === 'daily' && segments[i + 1] && /^\d+$/.test(segments[i + 1])) {
-      gameType = 'daily';
-      gameId = segments[i + 1];
-      break;
-    }
-    if (
-      (seg === 'live' || seg === 'daily') &&
-      segments[i + 1] === 'game' &&
-      segments[i + 2] &&
-      /^\d+$/.test(segments[i + 2])
-    ) {
-      gameType = seg;
-      gameId = segments[i + 2];
-      break;
-    }
-    if (seg === 'game' && segments[i + 1] && /^\d+$/.test(segments[i + 1])) {
-      gameType = 'any';
-      gameId = segments[i + 1];
-      break;
-    }
+  if (sawProfileUrl) {
+    return {
+      ok: false,
+      isProfileLink: true,
+      error:
+        'Ini adalah tautan profil Chess.com (bukan tautan partai spesifik). Untuk melihat seluruh partai akun, buka tab "Scouting"; untuk review 1 partai di sini, tempel tautan seperti https://www.chess.com/game/live/191483493482.',
+    };
   }
 
-  if (!gameId) {
+  if (sawChessComHost) {
     return {
       ok: false,
       error:
-        'ID pertandingan tidak ditemukan di tautan tersebut. Pastikan tautan mengarah ke partai spesifik (mis. https://www.chess.com/game/live/191483493482), bukan halaman profil.',
+        'ID pertandingan tidak ditemukan di tautan Chess.com tersebut. Pastikan tautan mengarah ke partai spesifik (mis. https://www.chess.com/game/live/191483493482).',
     };
   }
 
-  const rawUserParam =
-    parsed.searchParams.get('username') ||
-    parsed.searchParams.get('player') ||
-    parsed.searchParams.get('user');
-  const parsedUser = rawUserParam ? parseChessComInput(rawUserParam) : null;
-  const usernameHint = parsedUser && parsedUser.ok ? parsedUser.username : null;
-
-  const canonicalType = gameType === 'daily' ? 'daily' : 'live';
-  const canonicalUrl = `https://www.chess.com/game/${canonicalType}/${gameId}`;
+  if (sawOtherHost) {
+    return {
+      ok: false,
+      error:
+        'Tautan harus berasal dari domain chess.com. Untuk partai dari situs lain (seperti Lichess), gunakan tab "Tempel PGN".',
+    };
+  }
 
   return {
-    ok: true,
-    data: {
-      gameId,
-      gameType,
-      canonicalUrl,
-      usernameHint,
-    },
+    ok: false,
+    error:
+      'Tidak ditemukan tautan game Chess.com yang valid pada teks tersebut. Tempel link seperti https://www.chess.com/game/live/191483493482 atau pesan Share langsung dari aplikasi Chess.com.',
   };
 }
 
@@ -206,7 +378,13 @@ export async function resolveChessComGameFromLink(params: {
 }): Promise<ResolveGameLinkResult> {
   const parsedRes = parseChessComGameUrl(params.rawUrl);
   if (!parsedRes.ok) {
-    return { ok: false, needsUsername: false, error: parsedRes.error };
+    return {
+      ok: false,
+      needsUsername: false,
+      looksLikePgn: parsedRes.looksLikePgn,
+      isProfileLink: parsedRes.isProfileLink,
+      error: parsedRes.error,
+    };
   }
   const parsed = parsedRes.data;
 
@@ -264,7 +442,9 @@ export async function resolveChessComGameFromLink(params: {
   };
 
   addCandidate(explicitUsername, 6, true);
-  addCandidate(parsed.usernameHint, 6, true);
+  for (const hint of parsed.usernameHints) {
+    addCandidate(hint, 6, false);
+  }
 
   // Only auto-probe recent scouted users if user didn't specify a specific username
   if (!explicitUsername) {

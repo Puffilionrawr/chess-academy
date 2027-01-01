@@ -440,10 +440,49 @@ assert(
   );
 
   const badProfile = parseChessComGameUrl('https://www.chess.com/member/thegreattomo');
-  assert(!badProfile.ok, 'parseChessComGameUrl rejects profile link without game ID');
+  assert(
+    !badProfile.ok && badProfile.isProfileLink === true,
+    'parseChessComGameUrl rejects profile link and flags isProfileLink=true'
+  );
 
   const badHost = parseChessComGameUrl('https://lichess.org/abcd1234');
   assert(!badHost.ok, 'parseChessComGameUrl rejects non-chess.com domain cleanly');
+
+  const mobileShare = parseChessComGameUrl(
+    'Check out this #chess game: TheGreatTomo vs BestKnightAsia - https://www.chess.com/live/game/191483493482'
+  );
+  assert(
+    mobileShare.ok &&
+      mobileShare.data.gameId === '191483493482' &&
+      mobileShare.data.extractedFromText === true &&
+      mobileShare.data.usernameHints.includes('thegreattomo') &&
+      mobileShare.data.usernameHints.includes('bestknightasia'),
+    'parseChessComGameUrl extracts URL and both players from Chess.com mobile Share message'
+  );
+
+  const noisyChat = parseChessComGameUrl(
+    'bang tolong review game ini (https://www.chess.com/game/live/191483493482.) gila blunder parah!'
+  );
+  assert(
+    noisyChat.ok &&
+      noisyChat.data.gameId === '191483493482' &&
+      noisyChat.data.extractedFromText === true,
+    'parseChessComGameUrl extracts valid game link from noisy chat text and strips trailing punctuation'
+  );
+
+  const irrelevantText = parseChessComGameUrl('halo bang apa kabar 12345');
+  assert(
+    !irrelevantText.ok && !irrelevantText.looksLikePgn,
+    'parseChessComGameUrl rejects irrelevant random text cleanly'
+  );
+
+  const rawPgnInLinkBox = parseChessComGameUrl(
+    '[Event "Live Chess"]\n[White "A"]\n[Black "B"]\n\n1. e4 e5 2. Nf3 Nc6'
+  );
+  assert(
+    !rawPgnInLinkBox.ok && rawPgnInLinkBox.looksLikePgn === true,
+    'parseChessComGameUrl detects accidentally pasted raw PGN and flags looksLikePgn=true'
+  );
 
   const pgnParsed = buildScoutedGameFromPgn(
     '[White "Alpha"]\n[Black "Beta"]\n[WhiteElo "1500"]\n[BlackElo "1480"]\n[Result "1-0"]\n[ECO "C20"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0'

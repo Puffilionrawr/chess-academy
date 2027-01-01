@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -16,6 +16,7 @@ import {
   buildScoutedGameFromPgn,
   deleteRecentLinkReview,
   loadRecentLinkReviews,
+  parseChessComGameUrl,
   resolveChessComGameFromLink,
   saveRecentLinkReview,
 } from '../services/chessComGameLink';
@@ -67,6 +68,14 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
   const [loadingStage, setLoadingStage] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [needsUsernameHint, setNeedsUsernameHint] = useState(false);
+  const [detectedPgnInLink, setDetectedPgnInLink] = useState(false);
+
+  const liveLinkPreview = useMemo(() => {
+    const trimmed = gameUrl.trim();
+    if (!trimmed) return null;
+    const parsed = parseChessComGameUrl(trimmed);
+    return parsed.ok ? parsed.data : null;
+  }, [gameUrl]);
 
   const [recentUsers] = useState<string[]>(() => loadRecentScoutedUsernames());
   const [recentReviews, setRecentReviews] = useState<SavedLinkReviewItem[]>(() =>
@@ -83,6 +92,7 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
     if (loading) return;
     setError(null);
     setNeedsUsernameHint(false);
+    setDetectedPgnInLink(false);
     setLoading(true);
     setLoadingStage('Memvalidasi tautan game Chess.com...');
 
@@ -97,6 +107,7 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
       if (!res.ok) {
         setError(res.error);
         setNeedsUsernameHint(res.needsUsername);
+        setDetectedPgnInLink(Boolean(res.looksLikePgn));
         return;
       }
 
@@ -117,6 +128,32 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
       setLoading(false);
       setLoadingStage('');
     }
+  };
+
+  const handleQuickReviewAsPgn = () => {
+    const raw = gameUrl.trim();
+    setPgnText(raw);
+    setInputTab('pgn');
+    setError(null);
+    setDetectedPgnInLink(false);
+    const res = buildScoutedGameFromPgn(raw);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    const item: SavedLinkReviewItem = {
+      id: res.game.id,
+      savedAtIso: new Date().toISOString(),
+      displayUsername: res.displayUsername,
+      game: res.game,
+      source: 'pgn',
+    };
+    setRecentReviews(saveRecentLinkReview(item));
+    setActiveReview({
+      game: res.game,
+      displayUsername: res.displayUsername,
+      source: 'pgn',
+    });
   };
 
   const handleSubmitPgn = (e: React.FormEvent) => {
@@ -289,9 +326,10 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
                   onChange={(e) => {
                     setGameUrl(e.target.value);
                     setError(null);
+                    setDetectedPgnInLink(false);
                   }}
                   disabled={loading}
-                  placeholder="Tempel link partai: https://www.chess.com/game/live/191483493482"
+                  placeholder="Tempel link partai atau pesan Share Chess.com (mis. https://www.chess.com/game/live/191483493482)"
                   className="w-full rounded-xl ui-surface-deep border border-slate-700 pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-accent focus:outline-none disabled:opacity-60"
                 />
               </div>
@@ -313,6 +351,24 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
                 )}
               </button>
             </div>
+
+            {liveLinkPreview &&
+              (liveLinkPreview.extractedFromText || liveLinkPreview.usernameHints.length > 0) && (
+                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/35 px-3 py-1.5 text-[11px] text-emerald-200 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    Link terdeteksi otomatis:{' '}
+                    <strong className="font-mono text-white">#{liveLinkPreview.gameId}</strong>
+                  </span>
+                  {liveLinkPreview.usernameHints.length > 0 && (
+                    <span className="text-emerald-300">
+                      · Kandidat pemain:{' '}
+                      <strong className="font-mono text-white">
+                        {liveLinkPreview.usernameHints.join(', ')}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+              )}
 
             {/* Optional Username & Month helpers */}
             <div
@@ -454,9 +510,21 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
         )}
 
         {error && (
-          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-3 text-xs text-rose-200 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <span>{error}</span>
+          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-3 text-xs text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            {detectedPgnInLink && (
+              <button
+                type="button"
+                onClick={handleQuickReviewAsPgn}
+                className="px-3 py-1.5 rounded-lg btn-accent text-xs font-bold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Review sebagai PGN
+              </button>
+            )}
           </div>
         )}
       </div>
