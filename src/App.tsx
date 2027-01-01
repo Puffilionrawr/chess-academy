@@ -13,11 +13,13 @@ import {
   Eye,
   EyeOff,
   Flag,
+  GitBranch,
   GraduationCap,
   History,
   Lightbulb,
   Link2,
   Loader2,
+  Play,
   Radar,
   RefreshCw,
   RotateCcw,
@@ -70,6 +72,16 @@ import {
 } from './utils/chessHelpers';
 import { evaluateFideStatus } from './utils/fideRules';
 import { computeMaterialSummary } from './utils/material';
+import {
+  type ActiveVariationPointer,
+  type VariationBranchMap,
+  type VariationStep,
+  applyVariationMove,
+  finalizeVariationStepAnalysis,
+  formatVariationMoveLabel,
+  stepVariationBack,
+  stepVariationForward,
+} from './utils/reviewVariation';
 import {
   type AcademyProgress,
   deleteSavedGame,
@@ -172,6 +184,10 @@ export function App() {
   } | null>(null);
   const [isReviewMode, setIsReviewMode] = useState(false);
   const [reviewMetaLabel, setReviewMetaLabel] = useState<string | null>(null);
+  // Interactive What-If variation branches during Post-Game / History review
+  const [reviewBranches, setReviewBranches] = useState<VariationBranchMap>({});
+  const [activeReviewBranch, setActiveReviewBranch] = useState<ActiveVariationPointer | null>(null);
+  const [reviewBranchAnalyzing, setReviewBranchAnalyzing] = useState(false);
 
   // Coach Q&A chat
   const [chatMessages, setChatMessages] = useState<CoachChatMessage[]>([]);
@@ -183,6 +199,10 @@ export function App() {
   const preMoveAnalysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
   const hintRequestNonceRef = useRef<number>(0);
   const movesRef = useRef<MoveRecord[]>([]);
+  const viewPlyRef = useRef<number>(0);
+  const reviewBranchesRef = useRef<VariationBranchMap>({});
+  const activeReviewBranchRef = useRef<ActiveVariationPointer | null>(null);
+  const reviewBranchNonceRef = useRef<number>(0);
   const settingsRef = useRef<AppSettings>(settings);
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
   const bootVariantInitializedRef = useRef<boolean>(false);
@@ -194,6 +214,18 @@ export function App() {
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
+
+  useEffect(() => {
+    viewPlyRef.current = viewPly;
+  }, [viewPly]);
+
+  useEffect(() => {
+    reviewBranchesRef.current = reviewBranches;
+  }, [reviewBranches]);
+
+  useEffect(() => {
+    activeReviewBranchRef.current = activeReviewBranch;
+  }, [activeReviewBranch]);
 
   /**
    * Race-safe moves updater that preserves concurrent updates (e.g. player Stockfish analysis,
@@ -309,8 +341,23 @@ export function App() {
   }, [activeTab]);
 
   const currentLiveFen = moves.length > 0 ? moves[moves.length - 1].fenAfter : gameStartFen;
-  const displayedFen = viewPly === 0 ? gameStartFen : moves[viewPly - 1]?.fenAfter ?? currentLiveFen;
-  const isViewingLatest = viewPly === moves.length;
+  const activeReviewBranchSteps = useMemo(
+    () => (activeReviewBranch ? reviewBranches[activeReviewBranch.anchorPly] ?? [] : []),
+    [activeReviewBranch, reviewBranches]
+  );
+  const activeReviewStep: VariationStep | null = activeReviewBranch
+    ? activeReviewBranchSteps[activeReviewBranch.cursor - 1] ?? null
+    : null;
+  const replacedReviewMainlineMove: MoveRecord | null = activeReviewBranch
+    ? moves[activeReviewBranch.anchorPly] ?? null
+    : null;
+
+  const displayedFen = activeReviewStep
+    ? activeReviewStep.fenAfter
+    : viewPly === 0
+    ? gameStartFen
+    : moves[viewPly - 1]?.fenAfter ?? currentLiveFen;
+  const isViewingLatest = !activeReviewBranch && viewPly === moves.length;
   const displayedFenRef = useRef<string>(START_FEN);
 
   useEffect(() => {
@@ -351,9 +398,14 @@ export function App() {
       computeMaterialSummary({
         currentFen: displayedFen,
         startFen: gameStartFen,
-        uciMoves: moves.slice(0, viewPly).map((m) => m.uci),
+        uciMoves: activeReviewBranch
+          ? [
+              ...moves.slice(0, activeReviewBranch.anchorPly).map((m) => m.uci),
+              ...activeReviewBranchSteps.slice(0, activeReviewBranch.cursor).map((s) => s.uci),
+            ]
+          : moves.slice(0, viewPly).map((m) => m.uci),
       }),
-    [displayedFen, gameStartFen, moves, viewPly]
+    [displayedFen, gameStartFen, moves, viewPly, activeReviewBranch, activeReviewBranchSteps]
   );
   const opponentColor: PieceColor = playerColor === 'w' ? 'b' : 'w';
 
@@ -373,6 +425,14 @@ export function App() {
     if (showHintArrow && liveAnalysis?.fen === displayedFen) {
       return liveAnalysis.score;
     }
+    if (activeReviewStep) {
+      if (activeReviewStep.analyzed && activeReviewStep.evalAfter) {
+        return activeReviewStep.evalAfter;
+      }
+      if (activeReviewStep.evalBefore) {
+        return activeReviewStep.evalBefore;
+      }
+    }
     if (viewPly === 0) {
       if (gameStartFen !== START_FEN && liveAnalysis?.fen === displayedFen) {
         return liveAnalysis.score;
@@ -382,7 +442,7 @@ export function App() {
     const m = moves[viewPly - 1];
     if (m) return m.evalAfter;
     return liveAnalysis?.score ?? { cp: 0, mate: null };
-  }, [showHintArrow, liveAnalysis, displayedFen, viewPly, gameStartFen, moves]);
+  }, [showHintArrow, liveAnalysis, displayedFen, activeReviewStep, viewPly, gameStartFen, moves]);
 
   const playerStats = useMemo(() => {
     const counts = emptyClassificationCounts();
@@ -697,6 +757,9 @@ export function App() {
       setGameOverState(null);
       setIsReviewMode(false);
       setReviewMetaLabel(null);
+      setReviewBranches({});
+      setActiveReviewBranch(null);
+      setReviewBranchAnalyzing(false);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -739,6 +802,9 @@ export function App() {
       setGameOverState(null);
       setIsReviewMode(false);
       setReviewMetaLabel(label ?? 'Permainan Posisi Kustom (Board Editor)');
+      setReviewBranches({});
+      setActiveReviewBranch(null);
+      setReviewBranchAnalyzing(false);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -858,6 +924,9 @@ export function App() {
           ? `Latihan Posisi dari Opening Explorer (${seededMoves.length} ply awal)`
           : null
       );
+      setReviewBranches({});
+      setActiveReviewBranch(null);
+      setReviewBranchAnalyzing(false);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -1576,6 +1645,29 @@ export function App() {
       return arrows;
     }
 
+    // Automatic engine guidance inside a Post-Game / History What-If branch
+    if (activeReviewStep && activeReviewStep.analyzed && activeReviewStep.nextLines.length > 0) {
+      const firstUci = activeReviewStep.nextLines[0]?.pvUci[0];
+      if (firstUci && firstUci.length >= 4) {
+        arrows.push({
+          from: firstUci.slice(0, 2),
+          to: firstUci.slice(2, 4),
+          color: 'green',
+          opacity: 0.9,
+        });
+      }
+      const secondUci = activeReviewStep.nextLines[1]?.pvUci[0];
+      if (secondUci && secondUci.length >= 4 && secondUci !== firstUci) {
+        arrows.push({
+          from: secondUci.slice(0, 2),
+          to: secondUci.slice(2, 4),
+          color: 'blue',
+          opacity: 0.55,
+        });
+      }
+      return arrows;
+    }
+
     if (
       settings.showBestMoveArrow &&
       viewedMove &&
@@ -1596,15 +1688,176 @@ export function App() {
     }
 
     return arrows;
-  }, [hideCoachVisuals, showHintArrow, waitingForHintTurn, liveAnalysis, displayedFen, settings.showBestMoveArrow, viewedMove]);
+  }, [hideCoachVisuals, showHintArrow, waitingForHintTurn, liveAnalysis, displayedFen, activeReviewStep, settings.showBestMoveArrow, viewedMove]);
 
   const boardMoveBadge = useMemo(() => {
-    if (hideCoachVisuals || !viewedMove || !viewedMove.isPlayerMove) return null;
+    if (hideCoachVisuals) return null;
+    if (activeReviewStep) {
+      if (!activeReviewStep.analyzed || !activeReviewStep.classification) return null;
+      return {
+        square: activeReviewStep.to,
+        classification: activeReviewStep.classification,
+      };
+    }
+    if (!viewedMove || !viewedMove.isPlayerMove) return null;
     return {
       square: viewedMove.to,
       classification: viewedMove.classification,
     };
-  }, [hideCoachVisuals, viewedMove]);
+  }, [hideCoachVisuals, activeReviewStep, viewedMove]);
+
+  const evaluateReviewBranchStep = useCallback(
+    async (anchorPly: number, step: VariationStep, fullBranchSteps: VariationStep[]) => {
+      if (engineStatus !== 'ready') return;
+      const myNonce = ++reviewBranchNonceRef.current;
+      setReviewBranchAnalyzing(true);
+      try {
+        let beforeAnalysis = preMoveAnalysisCacheRef.current.get(step.fenBefore) ?? null;
+        if (!beforeAnalysis) {
+          beforeAnalysis = await stockfishService.analyzePosition(step.fenBefore, {
+            depth: 12,
+            multiPv: 2,
+            moveTimeMs: 420,
+          });
+          preMoveAnalysisCacheRef.current.set(step.fenBefore, beforeAnalysis);
+        }
+
+        let afterAnalysis: EngineAnalysis;
+        if (step.isCheckmate) {
+          afterAnalysis = {
+            fen: step.fenAfter,
+            depth: 0,
+            bestMoveUci: null,
+            bestMoveSan: null,
+            score: { cp: null, mate: step.color === 'w' ? 1 : -1 },
+            lines: [],
+          };
+        } else if (step.isDrawAfter) {
+          afterAnalysis = {
+            fen: step.fenAfter,
+            depth: 0,
+            bestMoveUci: null,
+            bestMoveSan: null,
+            score: { cp: 0, mate: null },
+            lines: [],
+          };
+        } else {
+          const cachedAfter = preMoveAnalysisCacheRef.current.get(step.fenAfter);
+          if (cachedAfter && cachedAfter.lines.length >= 2) {
+            afterAnalysis = cachedAfter;
+          } else {
+            afterAnalysis = await stockfishService.analyzePosition(step.fenAfter, {
+              depth: 14,
+              multiPv: 3,
+              moveTimeMs: 650,
+            });
+            preMoveAnalysisCacheRef.current.set(step.fenAfter, afterAnalysis);
+          }
+        }
+
+        const sanHistoryUpToStep = [
+          ...movesRef.current.slice(0, anchorPly).map((m) => m.san),
+          ...fullBranchSteps.slice(0, step.index + 1).map((s) => s.san),
+        ];
+
+        const evaluated = finalizeVariationStepAnalysis({
+          step,
+          beforeAnalysis,
+          afterAnalysis,
+          sanHistoryUpToStep,
+          isStandardStart: gameStartFenRef.current === START_FEN,
+        });
+
+        setReviewBranches((prev) => {
+          const list = prev[anchorPly];
+          if (!list) return prev;
+          const target = list[step.index];
+          if (!target || target.uci !== step.uci) return prev;
+          const nextList = [...list];
+          nextList[step.index] = evaluated;
+          return { ...prev, [anchorPly]: nextList };
+        });
+      } catch {
+        // Keep branch playable even if engine analysis fails
+      } finally {
+        if (reviewBranchNonceRef.current === myNonce) {
+          setReviewBranchAnalyzing(false);
+        }
+      }
+    },
+    [engineStatus]
+  );
+
+  const handleReviewBranchMove = useCallback(
+    (from: string, to: string, promotion?: PieceType): boolean => {
+      const res = applyVariationMove({
+        startFen: gameStartFenRef.current,
+        mainlineMoves: movesRef.current,
+        viewPly: viewPlyRef.current,
+        branchesByAnchor: reviewBranchesRef.current,
+        activeBranch: activeReviewBranchRef.current,
+        from,
+        to,
+        promotion,
+      });
+
+      if (!res.ok) return false;
+
+      if (res.matchedMainlinePly !== null) {
+        setActiveReviewBranch(null);
+        setViewPly(res.matchedMainlinePly);
+        setFocusedMovePly(res.matchedMainlinePly > 0 ? res.matchedMainlinePly : null);
+        return true;
+      }
+
+      setReviewBranches(res.branchesByAnchor);
+      setActiveReviewBranch(res.activeBranch);
+      if (res.activeBranch) {
+        setViewPly(res.activeBranch.anchorPly);
+      }
+
+      if (res.needsAnalysisStep && res.activeBranch && engineStatus === 'ready') {
+        const branchList = res.branchesByAnchor[res.activeBranch.anchorPly] ?? [];
+        void evaluateReviewBranchStep(res.activeBranch.anchorPly, res.needsAnalysisStep, branchList);
+      }
+
+      return true;
+    },
+    [engineStatus, evaluateReviewBranchStep]
+  );
+
+  const handlePlayReviewBranchUci = useCallback(
+    (uci: string) => {
+      if (!uci || uci.length < 4) return;
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const promo = (uci.length >= 5 ? uci[4] : undefined) as PieceType | undefined;
+      handleReviewBranchMove(from, to, promo);
+    },
+    [handleReviewBranchMove]
+  );
+
+  const handleExitReviewBranch = useCallback(() => {
+    if (activeReviewBranchRef.current) {
+      const anchor = activeReviewBranchRef.current.anchorPly;
+      setActiveReviewBranch(null);
+      setViewPly(anchor);
+      setFocusedMovePly(anchor > 0 ? anchor : null);
+    }
+  }, []);
+
+  const handleDeleteReviewBranch = useCallback((anchorPly: number) => {
+    setReviewBranches((prev) => {
+      const next = { ...prev };
+      delete next[anchorPly];
+      return next;
+    });
+    if (activeReviewBranchRef.current?.anchorPly === anchorPly) {
+      setActiveReviewBranch(null);
+      setViewPly(anchorPly);
+      setFocusedMovePly(anchorPly > 0 ? anchorPly : null);
+    }
+  }, []);
 
   const handleMarkDrillSolved = (drillId: string, lessonId: string) => {
     setAcademyProgress((prev) => {
@@ -1665,9 +1918,9 @@ export function App() {
   );
 
   const previewPlyOnly = useCallback((ply: number) => {
+    setActiveReviewBranch(null);
     setViewPly(ply);
     setFocusedMovePly(ply > 0 ? ply : null);
-    setShowHintArrow(false);
     const rootFen = gameStartFenRef.current;
     const fen = ply === 0 ? rootFen : movesRef.current[ply - 1]?.fenAfter ?? rootFen;
     const cached = preMoveAnalysisCacheRef.current.get(fen);
@@ -1688,6 +1941,8 @@ export function App() {
     },
     [previewPlyOnly, engineStatus, preAnalyzePosition]
   );
+
+  const canBranchInPostGame = isReviewMode || Boolean(gameOverState);
 
   const canInteractWithBoard =
     engineStatus === 'ready' &&
@@ -2061,19 +2316,64 @@ export function App() {
                   </div>
                 )}
 
-                {!isViewingLatest && (
-                  <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200 max-w-[600px] mx-auto lg:mx-0">
-                    <span>
-                      Meninjau langkah ke-{Math.ceil(viewPly / 2)} (ply {viewPly} dari {moves.length}).
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => jumpToMovePly(moves.length)}
-                      className="font-bold text-amber-300 hover:text-white underline"
-                    >
-                      Kembali ke posisi terkini
-                    </button>
+                {activeReviewStep && activeReviewBranch ? (
+                  <div
+                    data-variation-banner="play-review"
+                    className="rounded-xl bg-cyan-500/15 border border-cyan-400/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-100 max-w-[600px] mx-auto lg:mx-0"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GitBranch className="w-4 h-4 text-cyan-300 shrink-0" />
+                      <div className="min-w-0">
+                        <span className="font-bold text-cyan-200">Mode Cabang (What-If)</span>
+                        <span className="text-slate-300">
+                          {' '}
+                          · Langkah {activeReviewBranch.cursor}/{activeReviewBranchSteps.length}
+                          {replacedReviewMainlineMove
+                            ? ` (menggantikan ${replacedReviewMainlineMove.moveNumber}${
+                                replacedReviewMainlineMove.color === 'w' ? '.' : '...'
+                              } ${replacedReviewMainlineMove.san})`
+                            : ''}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeReviewStep.analyzed && activeReviewStep.nextLines[0]?.pvUci[0] && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePlayReviewBranchUci(activeReviewStep.nextLines[0].pvUci[0])
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1 transition-colors"
+                        >
+                          <Play className="w-3 h-3" />
+                          Mainkan {activeReviewStep.nextLines[0].pvSan[0]}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleExitReviewBranch}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-cyan-400/40 text-cyan-100 font-semibold inline-flex items-center gap-1 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Kembali ke Partai Utama
+                      </button>
+                    </div>
                   </div>
+                ) : (
+                  !isViewingLatest && (
+                    <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-200 max-w-[600px] mx-auto lg:mx-0">
+                      <span>
+                        Meninjau langkah ke-{Math.ceil(viewPly / 2)} (ply {viewPly} dari {moves.length}).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => jumpToMovePly(moves.length)}
+                        className="font-bold text-amber-300 hover:text-white underline"
+                      >
+                        Kembali ke posisi terkini
+                      </button>
+                    </div>
+                  )
                 )}
 
                 {/* EvalBar + Board Row */}
@@ -2084,7 +2384,11 @@ export function App() {
                         score={evalBarScore}
                         orientation={boardOrientation}
                         hidden={hideCoachVisuals}
-                        isAnalyzing={isAnalyzing}
+                        isAnalyzing={
+                          activeReviewStep
+                            ? reviewBranchAnalyzing && !activeReviewStep.analyzed
+                            : isAnalyzing
+                        }
                       />
                     </div>
                   )}
@@ -2092,17 +2396,25 @@ export function App() {
                     <ChessBoard
                       fen={displayedFen}
                       orientation={boardOrientation}
-                      interactive={canInteractWithBoard}
-                      allowedMoveColor={playerColor}
-                      allowPremove={canPremoveNow}
+                      interactive={
+                        canBranchInPostGame ? !displayedChess.isGameOver() : canInteractWithBoard
+                      }
+                      allowedMoveColor={canBranchInPostGame ? 'both' : playerColor}
+                      allowPremove={!canBranchInPostGame && canPremoveNow}
                       premoveColor={playerColor}
                       queuedPremove={queuedPremove}
                       onQueuePremove={setQueuedPremove}
-                      lastMove={viewedMove ? { from: viewedMove.from, to: viewedMove.to } : null}
+                      lastMove={
+                        activeReviewStep
+                          ? { from: activeReviewStep.from, to: activeReviewStep.to }
+                          : viewedMove
+                          ? { from: viewedMove.from, to: viewedMove.to }
+                          : null
+                      }
                       moveBadge={boardMoveBadge}
                       arrows={boardArrows}
                       theme={settings.boardTheme}
-                      onMove={handlePlayerMove}
+                      onMove={canBranchInPostGame ? handleReviewBranchMove : handlePlayerMove}
                     />
                   </div>
                 </div>
@@ -2126,14 +2438,12 @@ export function App() {
                         )}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        {gameOverState
-                          ? gameOverState.reason
+                        {canBranchInPostGame
+                          ? 'Mode Review • geser buah di papan untuk coba cabang variasi (What-If)'
                           : canInteractWithBoard
                           ? 'Giliran kamu • klik-kanan & geser untuk panah kalkulasi'
                           : isBotThinking
                           ? 'Menunggu balasan • gerakkan buahmu sekarang untuk premove'
-                          : isReviewMode
-                          ? 'Mode Review Pasca-Pertandingan'
                           : 'Sedang meninjau riwayat langkah'}
                       </div>
                       <div className="mt-1">
@@ -2346,6 +2656,116 @@ export function App() {
 
               {/* RIGHT: AI Coach + Move List Column */}
               <div className="lg:col-span-5 xl:col-span-5 space-y-4">
+                {activeReviewStep && activeReviewBranch && (
+                  <div className="ui-surface border border-cyan-500/45 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] text-cyan-300 font-semibold inline-flex items-center gap-1.5">
+                          <GitBranch className="w-3.5 h-3.5" />
+                          Cabang Variasi · Langkah ke-{activeReviewStep.moveNumber} (
+                          {activeReviewStep.color === 'w' ? 'Putih' : 'Hitam'})
+                        </div>
+                        <div className="text-lg font-extrabold font-mono text-white mt-0.5 flex flex-wrap items-center gap-2">
+                          <span>{activeReviewStep.san}</span>
+                          {activeReviewStep.analyzed && activeReviewStep.classification ? (
+                            <span
+                              className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
+                                CLASSIFICATION_META[activeReviewStep.classification].borderClass
+                              } ${CLASSIFICATION_META[activeReviewStep.classification].surfaceClass} ${
+                                CLASSIFICATION_META[activeReviewStep.classification].textClass
+                              }`}
+                            >
+                              {CLASSIFICATION_META[activeReviewStep.classification].symbol}{' '}
+                              {CLASSIFICATION_META[activeReviewStep.classification].label}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 inline-flex items-center gap-1">
+                              <Loader2 className="w-3 h-3 animate-spin text-accent" />
+                              Mengevaluasi...
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {activeReviewStep.analyzed &&
+                        activeReviewStep.evalBefore &&
+                        activeReviewStep.evalAfter && (
+                          <div className="text-right font-mono text-xs shrink-0">
+                            <div className="text-slate-400 text-[10px]">Evaluasi Cabang</div>
+                            <div className="text-slate-200 font-bold">
+                              {formatEngineScore(activeReviewStep.evalBefore)} →{' '}
+                              <span className="text-cyan-300">
+                                {formatEngineScore(activeReviewStep.evalAfter)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                    </div>
+
+                    <p className="text-xs text-slate-200 leading-relaxed rounded-xl ui-surface-deep border border-slate-800 p-3">
+                      {activeReviewStep.deterministicCoach}
+                    </p>
+
+                    <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/30 p-3 space-y-2">
+                      <div className="text-xs font-bold text-emerald-300 inline-flex items-center gap-1.5">
+                        <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+                        Arah Lanjutan Engine (Giliran{' '}
+                        {displayedChess.turn() === 'w' ? 'Putih' : 'Hitam'})
+                      </div>
+                      {!activeReviewStep.analyzed ? (
+                        <div className="flex items-center gap-2 text-xs text-slate-300">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                          Stockfish sedang menghitung lanjutan terbaik...
+                        </div>
+                      ) : activeReviewStep.nextLines.length > 0 ? (
+                        <div className="space-y-1.5 font-mono text-xs">
+                          {activeReviewStep.nextLines.map((line) => (
+                            <div
+                              key={line.multipv}
+                              className={`rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2 ${
+                                line.multipv === 1
+                                  ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-100'
+                                  : 'ui-surface-deep border-slate-800 text-slate-300'
+                              }`}
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="text-slate-400 mr-1.5">#{line.multipv}</span>
+                                <strong
+                                  className={
+                                    line.multipv === 1 ? 'text-emerald-300' : 'text-sky-300'
+                                  }
+                                >
+                                  {line.pvSan[0] ?? '-'}
+                                </strong>{' '}
+                                <span className="text-slate-300">
+                                  {line.pvSan.slice(1, 5).join(' ')}
+                                </span>
+                              </div>
+                              <div className="shrink-0 flex items-center gap-2">
+                                <span className="font-bold text-white">
+                                  {formatEngineScore(line.score)}
+                                </span>
+                                {line.pvUci[0] && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePlayReviewBranchUci(line.pvUci[0])}
+                                    className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-sans font-semibold"
+                                  >
+                                    Mainkan
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-400">
+                          Posisi di cabang ini sudah berakhir.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <CoachPanel
                   coachMode={settings.coachMode}
                   isReviewActive={isReviewMode}
@@ -2377,31 +2797,68 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => jumpToMovePly(0)}
-                        disabled={viewPly === 0}
+                        disabled={!activeReviewBranch && viewPly === 0}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                       >
                         <ChevronFirst className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => jumpToMovePly(Math.max(0, viewPly - 1))}
-                        disabled={viewPly === 0}
+                        onClick={() => {
+                          const next = stepVariationBack({
+                            activeBranch: activeReviewBranch,
+                            viewPly,
+                          });
+                          setActiveReviewBranch(next.activeBranch);
+                          if (!next.activeBranch) {
+                            jumpToMovePly(next.viewPly);
+                          }
+                        }}
+                        disabled={!activeReviewBranch && viewPly === 0}
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => jumpToMovePly(Math.min(moves.length, viewPly + 1))}
-                        disabled={viewPly >= moves.length}
+                        onClick={() => {
+                          const next = stepVariationForward({
+                            activeBranch: activeReviewBranch,
+                            branchesByAnchor: reviewBranches,
+                            viewPly,
+                            mainlineLength: moves.length,
+                          });
+                          setActiveReviewBranch(next.activeBranch);
+                          if (!next.activeBranch) {
+                            jumpToMovePly(next.viewPly);
+                          }
+                        }}
+                        disabled={
+                          activeReviewBranch
+                            ? activeReviewBranch.cursor >= activeReviewBranchSteps.length
+                            : viewPly >= moves.length
+                        }
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => jumpToMovePly(moves.length)}
-                        disabled={viewPly >= moves.length}
+                        onClick={() => {
+                          if (activeReviewBranch && activeReviewBranchSteps.length > 0) {
+                            setActiveReviewBranch({
+                              anchorPly: activeReviewBranch.anchorPly,
+                              cursor: activeReviewBranchSteps.length,
+                            });
+                          } else {
+                            jumpToMovePly(moves.length);
+                          }
+                        }}
+                        disabled={
+                          activeReviewBranch
+                            ? activeReviewBranch.cursor >= activeReviewBranchSteps.length
+                            : viewPly >= moves.length
+                        }
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                       >
                         <ChevronLast className="w-3.5 h-3.5" />
@@ -2416,63 +2873,112 @@ export function App() {
                       </div>
                     ) : (
                       <div className="space-y-0.5 font-mono text-xs">
-                        {moveRows.map((row) => (
-                          <div
-                            key={row.moveNumber}
-                            className="grid grid-cols-12 items-center rounded-lg px-2 py-1 hover:bg-slate-800/40"
-                          >
-                            <span className="col-span-2 text-slate-500">{row.moveNumber}.</span>
-                            {row.white ? (
+                        {moveRows.map((row) => {
+                          const branchW = row.white ? reviewBranches[row.white.ply] : undefined;
+                          const branchB = row.black ? reviewBranches[row.black.ply] : undefined;
+                          const renderBranchRow = (anchorPly: number, steps: VariationStep[]) => (
+                            <div
+                              key={`play-branch-${anchorPly}`}
+                              className="ml-4 my-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-2 py-1 flex flex-wrap items-center justify-between gap-1"
+                            >
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-[10px] font-sans font-bold text-cyan-300 inline-flex items-center gap-1 mr-1">
+                                  <GitBranch className="w-3 h-3" />
+                                  Cabang:
+                                </span>
+                                {steps.map((step, idx) => {
+                                  const isCur =
+                                    activeReviewBranch?.anchorPly === anchorPly &&
+                                    activeReviewBranch.cursor === idx + 1;
+                                  return (
+                                    <button
+                                      key={`${step.index}-${step.uci}`}
+                                      type="button"
+                                      onClick={() => {
+                                        setViewPly(anchorPly);
+                                        setActiveReviewBranch({ anchorPly, cursor: idx + 1 });
+                                      }}
+                                      className={`px-1.5 py-0.5 rounded text-[11px] inline-flex items-center gap-1 ${
+                                        isCur
+                                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                                          : 'bg-slate-900/70 text-cyan-100 hover:bg-slate-800'
+                                      }`}
+                                    >
+                                      <span>{formatVariationMoveLabel(step, idx === 0)}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                               <button
                                 type="button"
-                                onClick={() => jumpToMovePly(row.white!.ply)}
-                                className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
-                                  viewPly === row.white.ply
-                                    ? 'bg-accent-soft text-white font-bold'
-                                    : 'text-slate-200 hover:bg-slate-800'
-                                }`}
+                                onClick={() => handleDeleteReviewBranch(anchorPly)}
+                                title="Hapus cabang ini"
+                                className="p-0.5 rounded text-slate-400 hover:text-rose-300"
                               >
-                                <span>{row.white.san}</span>
-                                {!hideCoachVisuals && row.white.isPlayerMove && (
-                                  <span
-                                    className={`text-[10px] font-extrabold ${
-                                      CLASSIFICATION_META[row.white.classification].textClass
-                                    }`}
-                                  >
-                                    {CLASSIFICATION_META[row.white.classification].symbol}
-                                  </span>
-                                )}
+                                <X className="w-3 h-3" />
                               </button>
-                            ) : (
-                              <span className="col-span-5" />
-                            )}
+                            </div>
+                          );
 
-                            {row.black ? (
-                              <button
-                                type="button"
-                                onClick={() => jumpToMovePly(row.black!.ply)}
-                                className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
-                                  viewPly === row.black.ply
-                                    ? 'bg-accent-soft text-white font-bold'
-                                    : 'text-slate-200 hover:bg-slate-800'
-                                }`}
-                              >
-                                <span>{row.black.san}</span>
-                                {!hideCoachVisuals && row.black.isPlayerMove && (
-                                  <span
-                                    className={`text-[10px] font-extrabold ${
-                                      CLASSIFICATION_META[row.black.classification].textClass
+                          return (
+                            <div key={row.moveNumber}>
+                              <div className="grid grid-cols-12 items-center rounded-lg px-2 py-1 hover:bg-slate-800/40">
+                                <span className="col-span-2 text-slate-500">{row.moveNumber}.</span>
+                                {row.white ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => jumpToMovePly(row.white!.ply)}
+                                    className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
+                                      !activeReviewBranch && viewPly === row.white.ply
+                                        ? 'bg-accent-soft text-white font-bold'
+                                        : 'text-slate-200 hover:bg-slate-800'
                                     }`}
                                   >
-                                    {CLASSIFICATION_META[row.black.classification].symbol}
-                                  </span>
+                                    <span>{row.white.san}</span>
+                                    {!hideCoachVisuals && row.white.isPlayerMove && (
+                                      <span
+                                        className={`text-[10px] font-extrabold ${
+                                          CLASSIFICATION_META[row.white.classification].textClass
+                                        }`}
+                                      >
+                                        {CLASSIFICATION_META[row.white.classification].symbol}
+                                      </span>
+                                    )}
+                                  </button>
+                                ) : (
+                                  <span className="col-span-5" />
                                 )}
-                              </button>
-                            ) : (
-                              <span className="col-span-5" />
-                            )}
-                          </div>
-                        ))}
+
+                                {row.black ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => jumpToMovePly(row.black!.ply)}
+                                    className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
+                                      !activeReviewBranch && viewPly === row.black.ply
+                                        ? 'bg-accent-soft text-white font-bold'
+                                        : 'text-slate-200 hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    <span>{row.black.san}</span>
+                                    {!hideCoachVisuals && row.black.isPlayerMove && (
+                                      <span
+                                        className={`text-[10px] font-extrabold ${
+                                          CLASSIFICATION_META[row.black.classification].textClass
+                                        }`}
+                                      >
+                                        {CLASSIFICATION_META[row.black.classification].symbol}
+                                      </span>
+                                    )}
+                                  </button>
+                                ) : (
+                                  <span className="col-span-5" />
+                                )}
+                              </div>
+                              {branchW && branchW.length > 0 && renderBranchRow(row.white!.ply, branchW)}
+                              {branchB && branchB.length > 0 && renderBranchRow(row.black!.ply, branchB)}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

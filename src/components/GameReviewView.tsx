@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  GitBranch,
   Lightbulb,
   Loader2,
   Pause,
@@ -22,6 +23,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  X,
   Zap,
 } from 'lucide-react';
 import { ensureScoutedGamePgn, TIME_CLASS_LABELS } from '../services/chessComScouting';
@@ -46,6 +48,7 @@ import type {
   MoveClassification,
   MoveRecord,
   PieceColor,
+  PieceType,
 } from '../types/chess';
 import type { LocalGameReviewAccuracy, ScoutedGame } from '../types/scouting';
 import {
@@ -54,6 +57,16 @@ import {
   formatEngineScore,
 } from '../utils/chessHelpers';
 import { computeMaterialSummary } from '../utils/material';
+import {
+  type ActiveVariationPointer,
+  type VariationBranchMap,
+  type VariationStep,
+  applyVariationMove,
+  finalizeVariationStepAnalysis,
+  formatVariationMoveLabel,
+  stepVariationBack,
+  stepVariationForward,
+} from '../utils/reviewVariation';
 import { AdvantageChart } from './AdvantageChart';
 import { ChessBoard, type BoardTheme } from './ChessBoard';
 import { EvalBar } from './EvalBar';
@@ -147,6 +160,16 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const bestHintNonceRef = useRef<number>(0);
   const displayedFenRef = useRef<string>(startFen);
 
+  // Interactive "What-If" variation branches (Chess.com style — never mutates original mainline moves)
+  const [branchesByAnchor, setBranchesByAnchor] = useState<VariationBranchMap>({});
+  const [activeBranch, setActiveBranch] = useState<ActiveVariationPointer | null>(null);
+  const [branchAnalyzing, setBranchAnalyzing] = useState<boolean>(false);
+  const branchesRef = useRef<VariationBranchMap>({});
+  const activeBranchRef = useRef<ActiveVariationPointer | null>(null);
+  const viewPlyRef = useRef<number>(0);
+  const startFenRef = useRef<string>(startFen);
+  const branchEvalNonceRef = useRef<number>(0);
+
   // Per-move Gemini Q&A
   const [qaMessages, setQaMessages] = useState<CoachChatMessage[]>([]);
   const [qaInput, setQaInput] = useState<string>('');
@@ -180,6 +203,22 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
+
+  useEffect(() => {
+    branchesRef.current = branchesByAnchor;
+  }, [branchesByAnchor]);
+
+  useEffect(() => {
+    activeBranchRef.current = activeBranch;
+  }, [activeBranch]);
+
+  useEffect(() => {
+    viewPlyRef.current = viewPly;
+  }, [viewPly]);
+
+  useEffect(() => {
+    startFenRef.current = startFen;
+  }, [startFen]);
 
   // White & Black display info
   const whitePlayer = useMemo(
@@ -309,6 +348,9 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     setQaMessages([]);
     setBestHintAnalysis(null);
     setBestHintError(null);
+    setBranchesByAnchor({});
+    setActiveBranch(null);
+    setBranchAnalyzing(false);
     setSyncNotice(null);
     bestHintCacheRef.current.clear();
     const targetGame = gameRef.current;
@@ -362,7 +404,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     };
   }, [loadingPgn, pgnError, engineReady, startEngineAnalysis]);
 
-  // Keyboard navigation (Left / Right / Home / End)
+  // Keyboard navigation (Left / Right / Home / End / Escape to exit variation branch)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -372,22 +414,51 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       ) {
         return;
       }
-      if (e.key === 'ArrowLeft') {
+      if (e.key === 'Escape' && activeBranchRef.current) {
         e.preventDefault();
         setAutoPlaying(false);
-        setViewPly((p) => Math.max(0, p - 1));
+        const anchor = activeBranchRef.current.anchorPly;
+        setActiveBranch(null);
+        setViewPly(anchor);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setAutoPlaying(false);
+        const next = stepVariationBack({
+          activeBranch: activeBranchRef.current,
+          viewPly: viewPlyRef.current,
+        });
+        setActiveBranch(next.activeBranch);
+        setViewPly(next.viewPly);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setAutoPlaying(false);
-        setViewPly((p) => Math.min(movesRef.current.length, p + 1));
+        const next = stepVariationForward({
+          activeBranch: activeBranchRef.current,
+          branchesByAnchor: branchesRef.current,
+          viewPly: viewPlyRef.current,
+          mainlineLength: movesRef.current.length,
+        });
+        setActiveBranch(next.activeBranch);
+        setViewPly(next.viewPly);
       } else if (e.key === 'Home') {
         e.preventDefault();
         setAutoPlaying(false);
+        setActiveBranch(null);
         setViewPly(0);
       } else if (e.key === 'End') {
         e.preventDefault();
         setAutoPlaying(false);
-        setViewPly(movesRef.current.length);
+        if (activeBranchRef.current) {
+          const steps = branchesRef.current[activeBranchRef.current.anchorPly] ?? [];
+          if (steps.length > 0) {
+            setActiveBranch({
+              anchorPly: activeBranchRef.current.anchorPly,
+              cursor: steps.length,
+            });
+          }
+        } else {
+          setViewPly(movesRef.current.length);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -420,19 +491,210 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
 
   const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
   const viewedMoveIsAnalyzed = viewPly > 0 && viewPly <= analyzedCount;
-  const displayedFen = viewPly === 0 ? startFen : viewedMove?.fenAfter ?? startFen;
+  const activeBranchSteps = useMemo(
+    () => (activeBranch ? branchesByAnchor[activeBranch.anchorPly] ?? [] : []),
+    [activeBranch, branchesByAnchor]
+  );
+  const activeVariationStep: VariationStep | null = activeBranch
+    ? activeBranchSteps[activeBranch.cursor - 1] ?? null
+    : null;
+  const replacedMainlineMove: MoveRecord | null = activeBranch
+    ? moves[activeBranch.anchorPly] ?? null
+    : null;
+
+  const displayedFen = activeVariationStep
+    ? activeVariationStep.fenAfter
+    : viewPly === 0
+    ? startFen
+    : viewedMove?.fenAfter ?? startFen;
+
+  const displayedChessInfo = useMemo(() => {
+    try {
+      const c = new Chess(displayedFen);
+      return { turn: c.turn() as PieceColor, isGameOver: c.isGameOver() };
+    } catch {
+      return { turn: 'w' as PieceColor, isGameOver: false };
+    }
+  }, [displayedFen]);
 
   const materialSummary = useMemo(
     () =>
       computeMaterialSummary({
         currentFen: displayedFen,
         startFen,
-        uciMoves: moves.slice(0, viewPly).map((m) => m.uci),
+        uciMoves: activeBranch
+          ? [
+              ...moves.slice(0, activeBranch.anchorPly).map((m) => m.uci),
+              ...activeBranchSteps.slice(0, activeBranch.cursor).map((s) => s.uci),
+            ]
+          : moves.slice(0, viewPly).map((m) => m.uci),
       }),
-    [displayedFen, startFen, moves, viewPly]
+    [displayedFen, startFen, moves, viewPly, activeBranch, activeBranchSteps]
   );
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation;
+
+  const evaluateVariationStep = useCallback(
+    async (anchorPly: number, step: VariationStep, fullBranchSteps: VariationStep[]) => {
+      if (!engineReady) return;
+      const myNonce = ++branchEvalNonceRef.current;
+      setBranchAnalyzing(true);
+      try {
+        let beforeAnalysis = bestHintCacheRef.current.get(step.fenBefore) ?? null;
+        if (!beforeAnalysis) {
+          beforeAnalysis = await stockfishService.analyzePosition(step.fenBefore, {
+            depth: 12,
+            multiPv: 2,
+            moveTimeMs: 420,
+          });
+          bestHintCacheRef.current.set(step.fenBefore, beforeAnalysis);
+        }
+
+        let afterAnalysis: EngineAnalysis;
+        if (step.isCheckmate) {
+          afterAnalysis = {
+            fen: step.fenAfter,
+            depth: 0,
+            bestMoveUci: null,
+            bestMoveSan: null,
+            score: { cp: null, mate: step.color === 'w' ? 1 : -1 },
+            lines: [],
+          };
+        } else if (step.isDrawAfter) {
+          afterAnalysis = {
+            fen: step.fenAfter,
+            depth: 0,
+            bestMoveUci: null,
+            bestMoveSan: null,
+            score: { cp: 0, mate: null },
+            lines: [],
+          };
+        } else {
+          const cachedAfter = bestHintCacheRef.current.get(step.fenAfter);
+          if (cachedAfter && cachedAfter.lines.length >= 2) {
+            afterAnalysis = cachedAfter;
+          } else {
+            afterAnalysis = await stockfishService.analyzePosition(step.fenAfter, {
+              depth: 14,
+              multiPv: 3,
+              moveTimeMs: 650,
+            });
+            bestHintCacheRef.current.set(step.fenAfter, afterAnalysis);
+          }
+        }
+
+        const sanHistoryUpToStep = [
+          ...movesRef.current.slice(0, anchorPly).map((m) => m.san),
+          ...fullBranchSteps.slice(0, step.index + 1).map((s) => s.san),
+        ];
+        const isStandardStart =
+          startFenRef.current.split(' ')[0] === 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+
+        const evaluated = finalizeVariationStepAnalysis({
+          step,
+          beforeAnalysis,
+          afterAnalysis,
+          sanHistoryUpToStep,
+          isStandardStart,
+        });
+
+        setBranchesByAnchor((prev) => {
+          const list = prev[anchorPly];
+          if (!list) return prev;
+          const target = list[step.index];
+          if (!target || target.uci !== step.uci) return prev;
+          const nextList = [...list];
+          nextList[step.index] = evaluated;
+          return { ...prev, [anchorPly]: nextList };
+        });
+      } catch {
+        // Keep step playable even if engine analysis fails
+      } finally {
+        if (branchEvalNonceRef.current === myNonce) {
+          setBranchAnalyzing(false);
+        }
+      }
+    },
+    [engineReady]
+  );
+
+  const handleBoardVariationMove = useCallback(
+    (from: string, to: string, promotion?: PieceType): boolean => {
+      if (loadingPgn || Boolean(pgnError)) return false;
+
+      const res = applyVariationMove({
+        startFen: startFenRef.current,
+        mainlineMoves: movesRef.current,
+        viewPly: viewPlyRef.current,
+        branchesByAnchor: branchesRef.current,
+        activeBranch: activeBranchRef.current,
+        from,
+        to,
+        promotion,
+      });
+
+      if (!res.ok) return false;
+      setAutoPlaying(false);
+
+      if (res.matchedMainlinePly !== null) {
+        setActiveBranch(null);
+        setViewPly(res.matchedMainlinePly);
+        return true;
+      }
+
+      setBranchesByAnchor(res.branchesByAnchor);
+      setActiveBranch(res.activeBranch);
+      if (res.activeBranch) {
+        setViewPly(res.activeBranch.anchorPly);
+      }
+
+      if (res.needsAnalysisStep && res.activeBranch && engineReady) {
+        const branchList = res.branchesByAnchor[res.activeBranch.anchorPly] ?? [];
+        void evaluateVariationStep(res.activeBranch.anchorPly, res.needsAnalysisStep, branchList);
+      }
+
+      return true;
+    },
+    [loadingPgn, pgnError, engineReady, evaluateVariationStep]
+  );
+
+  const handlePlayVariationUci = useCallback(
+    (uci: string) => {
+      if (!uci || uci.length < 4) return;
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const promo = (uci.length >= 5 ? uci[4] : undefined) as PieceType | undefined;
+      handleBoardVariationMove(from, to, promo);
+    },
+    [handleBoardVariationMove]
+  );
+
+  const handleExitVariation = useCallback(() => {
+    setAutoPlaying(false);
+    if (activeBranchRef.current) {
+      const anchor = activeBranchRef.current.anchorPly;
+      setActiveBranch(null);
+      setViewPly(anchor);
+    }
+  }, []);
+
+  const handleDeleteBranch = useCallback((anchorPly: number) => {
+    setBranchesByAnchor((prev) => {
+      const next = { ...prev };
+      delete next[anchorPly];
+      return next;
+    });
+    if (activeBranchRef.current?.anchorPly === anchorPly) {
+      setActiveBranch(null);
+      setViewPly(anchorPly);
+    }
+  }, []);
+
+  const jumpToMainlinePly = useCallback((ply: number) => {
+    setAutoPlaying(false);
+    setActiveBranch(null);
+    setViewPly(ply);
+  }, []);
 
   // Keep displayedFenRef synced and continuously auto-compute Top 3 best moves while toggle is ON
   useEffect(() => {
@@ -508,12 +770,20 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     if (bestHintVisible && bestHintAnalysis?.fen === displayedFen) {
       return bestHintAnalysis.score;
     }
+    if (activeVariationStep) {
+      if (activeVariationStep.analyzed && activeVariationStep.evalAfter) {
+        return activeVariationStep.evalAfter;
+      }
+      if (activeVariationStep.evalBefore) {
+        return activeVariationStep.evalBefore;
+      }
+    }
     if (viewPly === 0) return { cp: 20, mate: null };
     if (viewedMove && viewedMoveIsAnalyzed) {
       return viewedMove.evalAfter;
     }
     return { cp: 0, mate: null };
-  }, [bestHintVisible, bestHintAnalysis, displayedFen, viewPly, viewedMove, viewedMoveIsAnalyzed]);
+  }, [bestHintVisible, bestHintAnalysis, displayedFen, activeVariationStep, viewPly, viewedMove, viewedMoveIsAnalyzed]);
 
   const boardArrows: BoardArrow[] = useMemo(() => {
     // Priority 1: Explicit user-requested "Best Move from Computer" for the CURRENT displayed position
@@ -528,6 +798,30 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       ];
       const secondUci = bestHintAnalysis.lines[1]?.pvUci[0];
       if (secondUci && secondUci !== bestHintAnalysis.bestMoveUci) {
+        arrows.push({
+          from: secondUci.slice(0, 2),
+          to: secondUci.slice(2, 4),
+          color: 'blue',
+          opacity: 0.55,
+        });
+      }
+      return arrows;
+    }
+
+    // Priority 2: Inside a What-If variation branch -> automatically show engine's next continuation arrows
+    if (activeVariationStep && activeVariationStep.analyzed && activeVariationStep.nextLines.length > 0) {
+      const arrows: BoardArrow[] = [];
+      const firstUci = activeVariationStep.nextLines[0]?.pvUci[0];
+      if (firstUci && firstUci.length >= 4) {
+        arrows.push({
+          from: firstUci.slice(0, 2),
+          to: firstUci.slice(2, 4),
+          color: 'green',
+          opacity: 0.9,
+        });
+      }
+      const secondUci = activeVariationStep.nextLines[1]?.pvUci[0];
+      if (secondUci && secondUci.length >= 4 && secondUci !== firstUci) {
         arrows.push({
           from: secondUci.slice(0, 2),
           to: secondUci.slice(2, 4),
@@ -556,15 +850,37 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         opacity: 0.88,
       },
     ];
-  }, [bestHintVisible, bestHintAnalysis, displayedFen, showBestArrow, viewedMove, viewedMoveIsAnalyzed]);
+  }, [
+    bestHintVisible,
+    bestHintAnalysis,
+    displayedFen,
+    activeVariationStep,
+    showBestArrow,
+    viewedMove,
+    viewedMoveIsAnalyzed,
+  ]);
 
   const boardMoveBadge = useMemo(() => {
+    if (activeVariationStep) {
+      if (!activeVariationStep.analyzed || !activeVariationStep.classification) return null;
+      return {
+        square: activeVariationStep.to,
+        classification: activeVariationStep.classification,
+      };
+    }
     if (!viewedMove || !viewedMoveIsAnalyzed) return null;
     return {
       square: viewedMove.to,
       classification: viewedMove.classification,
     };
-  }, [viewedMove, viewedMoveIsAnalyzed]);
+  }, [activeVariationStep, viewedMove, viewedMoveIsAnalyzed]);
+
+  const boardLastMove = useMemo(() => {
+    if (activeVariationStep) {
+      return { from: activeVariationStep.from, to: activeVariationStep.to };
+    }
+    return viewedMove ? { from: viewedMove.from, to: viewedMove.to } : null;
+  }, [activeVariationStep, viewedMove]);
 
   const keyMoments = useMemo(() => {
     return moves
@@ -978,6 +1294,54 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               </div>
             </div>
 
+            {/* Active What-If Variation Banner */}
+            {activeVariationStep && activeBranch && (
+              <div
+                data-variation-banner="review"
+                className="rounded-xl bg-cyan-500/15 border border-cyan-400/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-100 max-w-[600px] mx-auto lg:mx-0"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <GitBranch className="w-4 h-4 text-cyan-300 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-bold text-cyan-200">Mode Cabang (What-If)</span>
+                    <span className="text-slate-300">
+                      {' '}
+                      · Langkah {activeBranch.cursor}/{activeBranchSteps.length}
+                      {replacedMainlineMove
+                        ? ` (menggantikan ${replacedMainlineMove.moveNumber}${
+                            replacedMainlineMove.color === 'w' ? '.' : '...'
+                          } ${replacedMainlineMove.san})`
+                        : ''}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeVariationStep.analyzed && activeVariationStep.nextLines[0]?.pvUci[0] && (
+                    <button
+                      type="button"
+                      data-play-engine-reply="review"
+                      onClick={() =>
+                        handlePlayVariationUci(activeVariationStep.nextLines[0].pvUci[0])
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Play className="w-3 h-3" />
+                      Mainkan {activeVariationStep.nextLines[0].pvSan[0]}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-exit-variation="review"
+                    onClick={handleExitVariation}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-cyan-400/40 text-cyan-100 font-semibold inline-flex items-center gap-1 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Kembali ke Partai Utama
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* EvalBar + ChessBoard */}
             <div className="flex items-stretch gap-2.5 max-w-[600px] mx-auto lg:mx-0">
               <div className="shrink-0">
@@ -985,18 +1349,24 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                   score={evalBarScore}
                   orientation={orientation}
                   hidden={false}
-                  isAnalyzing={isAnalyzing && !viewedMoveIsAnalyzed && viewPly > 0}
+                  isAnalyzing={
+                    activeVariationStep
+                      ? branchAnalyzing && !activeVariationStep.analyzed
+                      : isAnalyzing && !viewedMoveIsAnalyzed && viewPly > 0
+                  }
                 />
               </div>
               <div className="flex-1 min-w-0">
                 <ChessBoard
                   fen={displayedFen}
                   orientation={orientation}
-                  interactive={false}
-                  lastMove={viewedMove ? { from: viewedMove.from, to: viewedMove.to } : null}
+                  interactive={!loadingPgn && !pgnError && !displayedChessInfo.isGameOver}
+                  allowedMoveColor="both"
+                  lastMove={boardLastMove}
                   moveBadge={boardMoveBadge}
                   arrows={boardArrows}
                   theme={boardTheme}
+                  onMove={handleBoardVariationMove}
                 />
               </div>
             </div>
@@ -1046,11 +1416,8 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setAutoPlaying(false);
-                    setViewPly(0);
-                  }}
-                  disabled={viewPly === 0}
+                  onClick={() => jumpToMainlinePly(0)}
+                  disabled={!activeBranch && viewPly === 0}
                   title="Awal partai (Home)"
                   className="p-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-slate-200"
                 >
@@ -1060,9 +1427,11 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                   type="button"
                   onClick={() => {
                     setAutoPlaying(false);
-                    setViewPly((p) => Math.max(0, p - 1));
+                    const next = stepVariationBack({ activeBranch, viewPly });
+                    setActiveBranch(next.activeBranch);
+                    setViewPly(next.viewPly);
                   }}
-                  disabled={viewPly === 0}
+                  disabled={!activeBranch && viewPly === 0}
                   title="Langkah sebelumnya (←)"
                   className="p-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-slate-200"
                 >
@@ -1071,6 +1440,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (activeBranch) setActiveBranch(null);
                     if (viewPly >= moves.length) setViewPly(0);
                     setAutoPlaying((a) => !a);
                   }}
@@ -1092,9 +1462,20 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                   type="button"
                   onClick={() => {
                     setAutoPlaying(false);
-                    setViewPly((p) => Math.min(moves.length, p + 1));
+                    const next = stepVariationForward({
+                      activeBranch,
+                      branchesByAnchor,
+                      viewPly,
+                      mainlineLength: moves.length,
+                    });
+                    setActiveBranch(next.activeBranch);
+                    setViewPly(next.viewPly);
                   }}
-                  disabled={viewPly >= moves.length}
+                  disabled={
+                    activeBranch
+                      ? activeBranch.cursor >= activeBranchSteps.length
+                      : viewPly >= moves.length
+                  }
                   title="Langkah berikutnya (→)"
                   className="p-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-slate-200"
                 >
@@ -1104,10 +1485,23 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                   type="button"
                   onClick={() => {
                     setAutoPlaying(false);
-                    setViewPly(moves.length);
+                    if (activeBranch) {
+                      if (activeBranchSteps.length > 0) {
+                        setActiveBranch({
+                          anchorPly: activeBranch.anchorPly,
+                          cursor: activeBranchSteps.length,
+                        });
+                      }
+                    } else {
+                      setViewPly(moves.length);
+                    }
                   }}
-                  disabled={viewPly >= moves.length}
-                  title="Akhir partai (End)"
+                  disabled={
+                    activeBranch
+                      ? activeBranch.cursor >= activeBranchSteps.length
+                      : viewPly >= moves.length
+                  }
+                  title="Akhir jalur (End)"
                   className="p-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-slate-200"
                 >
                   <ChevronLast className="w-4 h-4" />
@@ -1195,7 +1589,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                     {bestHintAnalysis.lines.slice(0, 3).map((line) => (
                       <div
                         key={line.multipv}
-                        className={`rounded-lg px-2.5 py-1.5 border flex items-baseline justify-between gap-3 ${
+                        className={`rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2 ${
                           line.multipv === 1
                             ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
                             : 'ui-surface-deep border-slate-800 text-slate-300'
@@ -1210,9 +1604,21 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                             {line.pvSan.slice(1, 6).join(' ')}
                           </span>
                         </div>
-                        <span className="shrink-0 font-bold text-white">
-                          {formatEngineScore(line.score)}
-                        </span>
+                        <div className="shrink-0 flex items-center gap-2">
+                          <span className="font-bold text-white">
+                            {formatEngineScore(line.score)}
+                          </span>
+                          {line.pvUci[0] && (
+                            <button
+                              type="button"
+                              onClick={() => handlePlayVariationUci(line.pvUci[0])}
+                              title={`Coba langkah ${line.pvSan[0]} di cabang variasi`}
+                              className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-accent text-[10px] font-sans font-semibold text-slate-200"
+                            >
+                              Coba
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1227,10 +1633,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               <AdvantageChart
                 moves={moves.slice(0, analyzedCount)}
                 selectedPly={Math.min(viewPly, analyzedCount)}
-                onSelectPly={(ply) => {
-                  setAutoPlaying(false);
-                  setViewPly(ply);
-                }}
+                onSelectPly={(ply) => jumpToMainlinePly(ply)}
               />
             </div>
 
@@ -1304,12 +1707,9 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                         <button
                           key={m.ply}
                           type="button"
-                          onClick={() => {
-                            setAutoPlaying(false);
-                            setViewPly(m.ply);
-                          }}
+                          onClick={() => jumpToMainlinePly(m.ply)}
                           className={`px-2 py-1 rounded-lg border text-[11px] font-mono inline-flex items-center gap-1 transition-colors ${
-                            viewPly === m.ply
+                            !activeBranch && viewPly === m.ply
                               ? 'bg-accent-soft border-accent text-white font-bold'
                               : 'ui-surface-deep border-slate-800 hover:border-slate-600 text-slate-200'
                           }`}
@@ -1331,11 +1731,173 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
 
           {/* RIGHT: Move Coach Critique + Q&A + Dual Move Sheet */}
           <div className="lg:col-span-5 space-y-4">
-            {/* Selected Move Review Panel */}
+            {/* Selected Move Review Panel (Mainline OR Active What-If Variation) */}
             <div className="ui-surface border rounded-2xl p-4 space-y-3">
-              {!viewedMove ? (
+              {activeVariationStep && activeBranch ? (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] text-cyan-300 font-semibold inline-flex items-center gap-1.5">
+                        <GitBranch className="w-3.5 h-3.5" />
+                        Cabang Variasi · Langkah ke-{activeVariationStep.moveNumber} (
+                        {activeVariationStep.color === 'w' ? 'Putih' : 'Hitam'})
+                      </div>
+                      <div className="text-lg font-extrabold font-mono text-white mt-0.5 flex flex-wrap items-center gap-2">
+                        <span>{activeVariationStep.san}</span>
+                        {activeVariationStep.analyzed && activeVariationStep.classification ? (
+                          <span
+                            className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
+                              CLASSIFICATION_META[activeVariationStep.classification].borderClass
+                            } ${CLASSIFICATION_META[activeVariationStep.classification].surfaceClass} ${
+                              CLASSIFICATION_META[activeVariationStep.classification].textClass
+                            }`}
+                          >
+                            {CLASSIFICATION_META[activeVariationStep.classification].symbol}{' '}
+                            {CLASSIFICATION_META[activeVariationStep.classification].label}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 inline-flex items-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin text-accent" />
+                            Mengevaluasi...
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {activeVariationStep.analyzed &&
+                      activeVariationStep.evalBefore &&
+                      activeVariationStep.evalAfter && (
+                        <div className="text-right font-mono text-xs shrink-0">
+                          <div className="text-slate-400 text-[10px]">Evaluasi Cabang</div>
+                          <div className="text-slate-200 font-bold">
+                            {formatEngineScore(activeVariationStep.evalBefore)} →{' '}
+                            <span className="text-cyan-300">
+                              {formatEngineScore(activeVariationStep.evalAfter)}
+                            </span>
+                          </div>
+                          {activeVariationStep.winProbLoss > 0.5 && (
+                            <div className="text-[10px] text-rose-300">
+                              -{activeVariationStep.winProbLoss.toFixed(1)}% EP
+                            </div>
+                          )}
+                        </div>
+                      )}
+                  </div>
+
+                  {/* Direct comparison against the original mainline move when at branch root */}
+                  {activeBranch.cursor === 1 &&
+                    replacedMainlineMove &&
+                    replacedMainlineMove.ply <= analyzedCount && (
+                      <div className="rounded-lg bg-slate-900/70 border border-slate-800 px-3 py-2 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Perbandingan di partai asli:{' '}
+                          <strong className="font-mono text-white">
+                            {replacedMainlineMove.moveNumber}
+                            {replacedMainlineMove.color === 'w' ? '.' : '...'}{' '}
+                            {replacedMainlineMove.san}
+                          </strong>{' '}
+                          (
+                          <span
+                            className={`font-bold ${
+                              CLASSIFICATION_META[replacedMainlineMove.classification].textClass
+                            }`}
+                          >
+                            {CLASSIFICATION_META[replacedMainlineMove.classification].label}
+                          </span>
+                          , eval{' '}
+                          <strong className="font-mono text-slate-100">
+                            {formatEngineScore(replacedMainlineMove.evalAfter)}
+                          </strong>
+                          )
+                        </span>
+                      </div>
+                    )}
+
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 p-3 space-y-2 text-xs">
+                    <p className="text-slate-200 leading-relaxed">
+                      {activeVariationStep.deterministicCoach}
+                    </p>
+                  </div>
+
+                  {/* Engine Next-Move Directions for the What-If Branch */}
+                  <div className="rounded-xl bg-emerald-500/8 border border-emerald-500/30 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-emerald-300 inline-flex items-center gap-1.5">
+                        <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+                        Arah Lanjutan Engine (Giliran{' '}
+                        {displayedChessInfo.turn === 'w' ? 'Putih' : 'Hitam'})
+                      </span>
+                      {activeVariationStep.nextDepth !== null && activeVariationStep.nextDepth > 0 && (
+                        <span className="font-mono text-[10px] text-slate-400">
+                          Depth {activeVariationStep.nextDepth}
+                        </span>
+                      )}
+                    </div>
+
+                    {!activeVariationStep.analyzed ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-300 py-1">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        Stockfish sedang menghitung balasan & lanjutan terbaik...
+                      </div>
+                    ) : displayedChessInfo.isGameOver ? (
+                      <p className="text-xs text-amber-200">
+                        Posisi di cabang ini sudah berakhir (skakmat atau remis).
+                      </p>
+                    ) : activeVariationStep.nextLines.length > 0 ? (
+                      <div className="space-y-1.5 font-mono text-xs">
+                        {activeVariationStep.nextLines.map((line) => (
+                          <div
+                            key={line.multipv}
+                            className={`rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2 ${
+                              line.multipv === 1
+                                ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-100'
+                                : 'ui-surface-deep border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="text-slate-400 mr-1.5">#{line.multipv}</span>
+                              <strong
+                                className={
+                                  line.multipv === 1 ? 'text-emerald-300' : 'text-sky-300'
+                                }
+                              >
+                                {line.pvSan[0] ?? '-'}
+                              </strong>{' '}
+                              <span className="text-slate-300">
+                                {line.pvSan.slice(1, 5).join(' ')}
+                              </span>
+                            </div>
+                            <div className="shrink-0 flex items-center gap-2">
+                              <span className="font-bold text-white">
+                                {formatEngineScore(line.score)}
+                              </span>
+                              {line.pvUci[0] && (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlayVariationUci(line.pvUci[0])}
+                                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-sans font-semibold transition-colors"
+                                >
+                                  Mainkan
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        Tidak ada lanjutan langkah legal pada posisi ini.
+                      </p>
+                    )}
+
+                    <p className="text-[11px] text-slate-400">
+                      Kamu juga bisa langsung menggeser buah lain di papan untuk melanjutkan skenario cabang ini.
+                    </p>
+                  </div>
+                </>
+              ) : !viewedMove ? (
                 <div className="text-xs text-slate-400 py-3 text-center">
-                  Posisi awal partai. Klik salah satu langkah di daftar notasi atau tekan panah kanan (→) untuk meninjau evaluasi tiap langkah Putih dan Hitam.
+                  Posisi awal partai. Klik langkah di daftar notasi, tekan panah kanan (→), atau langsung geser buah di papan untuk mencoba cabang variasi (What-If).
                 </div>
               ) : (
                 <>
@@ -1496,82 +2058,199 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
 
             {/* Dual-Player Move List Sheet */}
             <div className="ui-surface border rounded-2xl overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between ui-surface-deep">
+              <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-1 ui-surface-deep">
                 <span className="text-xs font-bold text-slate-200 inline-flex items-center gap-1.5">
                   <BookOpen className="w-3.5 h-3.5 text-accent" />
                   Notasi Kedua Pemain ({moves.length} ply)
                 </span>
-                <span className="text-[11px] font-mono text-slate-400">
-                  Klik langkah untuk meninjau
+                <span className="text-[11px] text-slate-400">
+                  Klik langkah · Geser buah untuk cabang What-If
                 </span>
               </div>
 
               <div className="max-h-[420px] overflow-y-auto p-2">
                 <div className="space-y-0.5 font-mono text-xs">
-                  {moveRows.map((row) => (
+                  {/* Optional variation branching from start position (ply 0) */}
+                  {branchesByAnchor[0] && branchesByAnchor[0].length > 0 && (
                     <div
-                      key={row.moveNumber}
-                      className="grid grid-cols-12 items-center rounded-lg px-2 py-1 hover:bg-slate-800/40"
+                      data-variation-row="0"
+                      className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1.5 mb-1 flex flex-wrap items-center justify-between gap-1.5"
                     >
-                      <span className="col-span-2 text-slate-500">{row.moveNumber}.</span>
-
-                      {row.white ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAutoPlaying(false);
-                            setViewPly(row.white!.ply);
-                          }}
-                          className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
-                            viewPly === row.white.ply
-                              ? 'bg-accent-soft text-white font-bold'
-                              : 'text-slate-200 hover:bg-slate-800'
-                          }`}
-                        >
-                          <span>{row.white.san}</span>
-                          {row.white.ply <= analyzedCount && (
-                            <span
-                              className={`text-[10px] font-extrabold ${
-                                CLASSIFICATION_META[row.white.classification].textClass
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] font-sans font-bold text-cyan-300 inline-flex items-center gap-1 mr-1">
+                          <GitBranch className="w-3 h-3" />
+                          Cabang:
+                        </span>
+                        {branchesByAnchor[0].map((step, idx) => {
+                          const isCurrent =
+                            activeBranch?.anchorPly === 0 && activeBranch.cursor === idx + 1;
+                          return (
+                            <button
+                              key={`${step.index}-${step.uci}`}
+                              type="button"
+                              onClick={() => {
+                                setAutoPlaying(false);
+                                setViewPly(0);
+                                setActiveBranch({ anchorPly: 0, cursor: idx + 1 });
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[11px] inline-flex items-center gap-1 transition-colors ${
+                                isCurrent
+                                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                                  : 'bg-slate-900/70 text-cyan-100 hover:bg-slate-800'
                               }`}
                             >
-                              {CLASSIFICATION_META[row.white.classification].symbol}
-                            </span>
-                          )}
-                        </button>
-                      ) : (
-                        <span className="col-span-5" />
-                      )}
-
-                      {row.black ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAutoPlaying(false);
-                            setViewPly(row.black!.ply);
-                          }}
-                          className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
-                            viewPly === row.black.ply
-                              ? 'bg-accent-soft text-white font-bold'
-                              : 'text-slate-200 hover:bg-slate-800'
-                          }`}
-                        >
-                          <span>{row.black.san}</span>
-                          {row.black.ply <= analyzedCount && (
-                            <span
-                              className={`text-[10px] font-extrabold ${
-                                CLASSIFICATION_META[row.black.classification].textClass
-                              }`}
-                            >
-                              {CLASSIFICATION_META[row.black.classification].symbol}
-                            </span>
-                          )}
-                        </button>
-                      ) : (
-                        <span className="col-span-5" />
-                      )}
+                              <span>{formatVariationMoveLabel(step, idx === 0)}</span>
+                              {step.analyzed && step.classification && (
+                                <span
+                                  className={
+                                    isCurrent
+                                      ? 'text-slate-950 font-extrabold'
+                                      : `font-extrabold ${CLASSIFICATION_META[step.classification].textClass}`
+                                  }
+                                >
+                                  {CLASSIFICATION_META[step.classification].symbol}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBranch(0)}
+                        title="Hapus cabang ini"
+                        className="p-0.5 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                  ))}
+                  )}
+
+                  {moveRows.map((row) => {
+                    const branchAfterWhite = row.white ? branchesByAnchor[row.white.ply] : undefined;
+                    const branchAfterBlack = row.black ? branchesByAnchor[row.black.ply] : undefined;
+
+                    const renderBranchSubRow = (anchorPly: number, steps: VariationStep[]) => (
+                      <div
+                        key={`branch-${anchorPly}`}
+                        data-variation-row={anchorPly}
+                        className="ml-4 my-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-sans font-bold text-cyan-300 inline-flex items-center gap-1 mr-1">
+                            <GitBranch className="w-3 h-3" />
+                            Cabang:
+                          </span>
+                          {steps.map((step, idx) => {
+                            const isCurrent =
+                              activeBranch?.anchorPly === anchorPly &&
+                              activeBranch.cursor === idx + 1;
+                            return (
+                              <button
+                                key={`${step.index}-${step.uci}`}
+                                type="button"
+                                onClick={() => {
+                                  setAutoPlaying(false);
+                                  setViewPly(anchorPly);
+                                  setActiveBranch({ anchorPly, cursor: idx + 1 });
+                                }}
+                                className={`px-1.5 py-0.5 rounded text-[11px] inline-flex items-center gap-1 transition-colors ${
+                                  isCurrent
+                                    ? 'bg-cyan-500 text-slate-950 font-bold'
+                                    : 'bg-slate-900/70 text-cyan-100 hover:bg-slate-800'
+                                }`}
+                              >
+                                <span>{formatVariationMoveLabel(step, idx === 0)}</span>
+                                {step.analyzed && step.classification && (
+                                  <span
+                                    className={
+                                      isCurrent
+                                        ? 'text-slate-950 font-extrabold'
+                                        : `font-extrabold ${CLASSIFICATION_META[step.classification].textClass}`
+                                    }
+                                  >
+                                    {CLASSIFICATION_META[step.classification].symbol}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBranch(anchorPly)}
+                          title="Hapus cabang ini"
+                          className="p-0.5 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+
+                    return (
+                      <React.Fragment key={row.moveNumber}>
+                        <div className="grid grid-cols-12 items-center rounded-lg px-2 py-1 hover:bg-slate-800/40">
+                          <span className="col-span-2 text-slate-500">{row.moveNumber}.</span>
+
+                          {row.white ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToMainlinePly(row.white!.ply)}
+                              className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
+                                !activeBranch && viewPly === row.white.ply
+                                  ? 'bg-accent-soft text-white font-bold'
+                                  : 'text-slate-200 hover:bg-slate-800'
+                              }`}
+                            >
+                              <span>{row.white.san}</span>
+                              {row.white.ply <= analyzedCount && (
+                                <span
+                                  className={`text-[10px] font-extrabold ${
+                                    CLASSIFICATION_META[row.white.classification].textClass
+                                  }`}
+                                >
+                                  {CLASSIFICATION_META[row.white.classification].symbol}
+                                </span>
+                              )}
+                            </button>
+                          ) : (
+                            <span className="col-span-5" />
+                          )}
+
+                          {row.black ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToMainlinePly(row.black!.ply)}
+                              className={`col-span-5 text-left px-2 py-0.5 rounded flex items-center justify-between gap-1 transition-colors ${
+                                !activeBranch && viewPly === row.black.ply
+                                  ? 'bg-accent-soft text-white font-bold'
+                                  : 'text-slate-200 hover:bg-slate-800'
+                              }`}
+                            >
+                              <span>{row.black.san}</span>
+                              {row.black.ply <= analyzedCount && (
+                                <span
+                                  className={`text-[10px] font-extrabold ${
+                                    CLASSIFICATION_META[row.black.classification].textClass
+                                  }`}
+                                >
+                                  {CLASSIFICATION_META[row.black.classification].symbol}
+                                </span>
+                              )}
+                            </button>
+                          ) : (
+                            <span className="col-span-5" />
+                          )}
+                        </div>
+                        {branchAfterWhite &&
+                          branchAfterWhite.length > 0 &&
+                          renderBranchSubRow(row.white!.ply, branchAfterWhite)}
+                        {branchAfterBlack &&
+                          branchAfterBlack.length > 0 &&
+                          renderBranchSubRow(row.black!.ply, branchAfterBlack)}
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
               </div>
             </div>
