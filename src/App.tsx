@@ -181,6 +181,7 @@ export function App() {
   const sessionNonceRef = useRef<number>(1);
   const gameStartFenRef = useRef<string>(START_FEN);
   const preMoveAnalysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
+  const hintRequestNonceRef = useRef<number>(0);
   const movesRef = useRef<MoveRecord[]>([]);
   const settingsRef = useRef<AppSettings>(settings);
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
@@ -314,7 +315,6 @@ export function App() {
 
   useEffect(() => {
     displayedFenRef.current = displayedFen;
-    setShowHintArrow(false);
     setHintError(null);
     const cached = preMoveAnalysisCacheRef.current.get(displayedFen);
     if (cached) {
@@ -697,7 +697,6 @@ export function App() {
       setGameOverState(null);
       setIsReviewMode(false);
       setReviewMetaLabel(null);
-      setShowHintArrow(false);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -740,7 +739,6 @@ export function App() {
       setGameOverState(null);
       setIsReviewMode(false);
       setReviewMetaLabel(label ?? 'Permainan Posisi Kustom (Board Editor)');
-      setShowHintArrow(false);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -860,7 +858,6 @@ export function App() {
           ? `Latihan Posisi dari Opening Explorer (${seededMoves.length} ply awal)`
           : null
       );
-      setShowHintArrow(false);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -922,7 +919,6 @@ export function App() {
       const sanHistory = [...currentSnapshot.map((m) => m.san), moveResult.san];
       const nonce = sessionNonceRef.current;
 
-      setShowHintArrow(false);
       setQueuedPremove(null);
 
       const cachedBefore = preMoveAnalysisCacheRef.current.get(fenBefore) ?? null;
@@ -1220,7 +1216,6 @@ export function App() {
     const nonce = sessionNonceRef.current;
     setIsBotThinking(false);
     setQueuedPremove(null);
-    setShowHintArrow(false);
 
     const nextMoves = [...moves];
     if (nextMoves.length > 0 && !nextMoves[nextMoves.length - 1].isPlayerMove) {
@@ -1454,58 +1449,115 @@ export function App() {
   const viewedMove = viewPly > 0 ? moves[viewPly - 1] ?? null : null;
   const hideCoachVisuals = settings.coachMode === 'exam' && !isReviewMode;
   const isReviewContext = isReviewMode || !isViewingLatest || Boolean(gameOverState);
+  const waitingForHintTurn =
+    !isReviewContext && (isBotThinking || displayedChess.turn() !== playerColor);
 
-  const handleRequestBestMoveHint = useCallback(async () => {
-    if (hideCoachVisuals || engineStatus !== 'ready') return;
-    if (showHintArrow && liveAnalysis?.fen === displayedFen) {
-      setShowHintArrow(false);
+  const handleToggleBestMoveHint = useCallback(() => {
+    if (hideCoachVisuals) return;
+    setShowHintArrow((prev) => {
+      if (!prev && engineStatus !== 'ready') return false;
+      return !prev;
+    });
+  }, [hideCoachVisuals, engineStatus]);
+
+  // Persistent auto-hint: whenever toggle is ON, automatically compute & show Top 3 moves for every new position
+  useEffect(() => {
+    const reqNonce = ++hintRequestNonceRef.current;
+
+    if (!showHintArrow || hideCoachVisuals || engineStatus !== 'ready') {
+      setHintLoading(false);
+      setHintError(null);
       return;
     }
 
-    const cached = preMoveAnalysisCacheRef.current.get(displayedFen);
-    if (cached && cached.lines.length > 0) {
-      setLiveAnalysis(cached);
+    if (waitingForHintTurn) {
+      setHintLoading(false);
       setHintError(null);
-      setShowHintArrow(true);
       return;
     }
 
     if (displayedChess.isGameOver()) {
+      setHintLoading(false);
       setHintError('Posisi ini sudah berakhir (skakmat atau remis), tidak ada langkah legal.');
-      setShowHintArrow(true);
       return;
     }
 
     const targetFen = displayedFen;
-    setShowHintArrow(true);
-    setHintLoading(true);
-    setHintError(null);
-    try {
-      const result = await stockfishService.analyzePosition(targetFen, {
-        depth: 14,
-        multiPv: 3,
-        moveTimeMs: 700,
-      });
-      preMoveAnalysisCacheRef.current.set(targetFen, result);
-      if (displayedFenRef.current === targetFen) {
-        setLiveAnalysis(result);
-      }
-    } catch (err) {
-      if (displayedFenRef.current === targetFen) {
-        setHintError(
-          err instanceof Error ? err.message : 'Gagal menghitung langkah terbaik Stockfish.'
-        );
-      }
-    } finally {
+    const cached = preMoveAnalysisCacheRef.current.get(targetFen);
+    if (cached && cached.lines.length > 0) {
+      setLiveAnalysis(cached);
+      setHintError(null);
       setHintLoading(false);
+      return;
     }
-  }, [hideCoachVisuals, engineStatus, showHintArrow, liveAnalysis, displayedFen, displayedChess]);
+
+    // If background post-bot/boot analysis is already running for live play, wait for it instead of duplicating engine work
+    if (isAnalyzing) {
+      setHintError(null);
+      return;
+    }
+
+    setHintError(null);
+    setHintLoading(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const cachedNow = preMoveAnalysisCacheRef.current.get(targetFen);
+        if (cachedNow && cachedNow.lines.length > 0) {
+          if (hintRequestNonceRef.current === reqNonce && displayedFenRef.current === targetFen) {
+            setLiveAnalysis(cachedNow);
+            setHintLoading(false);
+          }
+          return;
+        }
+        try {
+          const result = await stockfishService.analyzePosition(targetFen, {
+            depth: 14,
+            multiPv: 3,
+            moveTimeMs: 700,
+          });
+          preMoveAnalysisCacheRef.current.set(targetFen, result);
+          if (hintRequestNonceRef.current === reqNonce && displayedFenRef.current === targetFen) {
+            setLiveAnalysis(result);
+            setHintError(null);
+          }
+        } catch (err) {
+          if (hintRequestNonceRef.current === reqNonce && displayedFenRef.current === targetFen) {
+            setHintError(
+              err instanceof Error ? err.message : 'Gagal menghitung langkah terbaik Stockfish.'
+            );
+          }
+        } finally {
+          if (hintRequestNonceRef.current === reqNonce) {
+            setHintLoading(false);
+          }
+        }
+      })();
+    }, 160);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    showHintArrow,
+    hideCoachVisuals,
+    engineStatus,
+    waitingForHintTurn,
+    displayedFen,
+    displayedChess,
+    isAnalyzing,
+    liveAnalysis?.fen,
+  ]);
 
   const boardArrows: BoardArrow[] = useMemo(() => {
     if (hideCoachVisuals) return [];
     const arrows: BoardArrow[] = [];
 
-    if (showHintArrow && liveAnalysis?.fen === displayedFen && liveAnalysis.bestMoveUci) {
+    if (
+      showHintArrow &&
+      !waitingForHintTurn &&
+      liveAnalysis?.fen === displayedFen &&
+      liveAnalysis.bestMoveUci
+    ) {
       arrows.push({
         from: liveAnalysis.bestMoveUci.slice(0, 2),
         to: liveAnalysis.bestMoveUci.slice(2, 4),
@@ -1544,7 +1596,7 @@ export function App() {
     }
 
     return arrows;
-  }, [hideCoachVisuals, showHintArrow, liveAnalysis, displayedFen, settings.showBestMoveArrow, viewedMove]);
+  }, [hideCoachVisuals, showHintArrow, waitingForHintTurn, liveAnalysis, displayedFen, settings.showBestMoveArrow, viewedMove]);
 
   const boardMoveBadge = useMemo(() => {
     if (hideCoachVisuals || !viewedMove || !viewedMove.isPlayerMove) return null;
@@ -2118,26 +2170,34 @@ export function App() {
 
                     <button
                       type="button"
-                      onClick={() => void handleRequestBestMoveHint()}
-                      disabled={
-                        hideCoachVisuals ||
-                        engineStatus !== 'ready' ||
-                        hintLoading ||
-                        displayedChess.isGameOver()
-                      }
-                      title="Minta Stockfish menghitung 3 langkah terbaik pada posisi papan saat ini"
+                      onClick={handleToggleBestMoveHint}
+                      aria-pressed={showHintArrow}
+                      data-hint-toggle="play"
+                      disabled={hideCoachVisuals || (!showHintArrow && engineStatus !== 'ready')}
+                      title="Aktifkan/matikan bantuan otomatis Stockfish untuk menampilkan 3 langkah terbaik setiap kali posisi berubah"
                       className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-35 transition-colors ${
                         showHintArrow
                           ? 'btn-accent border-transparent shadow'
                           : 'ui-surface hover:border-accent text-amber-300'
                       }`}
                     >
-                      {hintLoading ? (
+                      {showHintArrow &&
+                      !waitingForHintTurn &&
+                      (hintLoading || (isAnalyzing && liveAnalysis?.fen !== displayedFen)) ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Lightbulb className="w-3.5 h-3.5" />
                       )}
-                      {isReviewContext ? 'Langkah Terbaik' : 'Petunjuk'}
+                      <span>{isReviewContext ? 'Langkah Terbaik' : 'Petunjuk'}</span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                          showHintArrow
+                            ? 'bg-slate-950/30 text-white'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {showHintArrow ? 'ON' : 'OFF'}
+                      </span>
                     </button>
 
                     <button
@@ -2178,7 +2238,12 @@ export function App() {
                       )}
                     </div>
 
-                    {hintLoading ? (
+                    {waitingForHintTurn ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-300 py-1">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                        Menunggu giliranmu... Bantuan otomatis tetap aktif dan akan langsung menghitung langkah terbaik.
+                      </div>
+                    ) : hintLoading || (isAnalyzing && liveAnalysis?.fen !== displayedFen) ? (
                       <div className="flex items-center gap-2 text-xs text-slate-300 py-1">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
                         Stockfish sedang menghitung 3 garis terbaik...

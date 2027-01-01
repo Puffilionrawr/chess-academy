@@ -138,12 +138,14 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     | null
   >(null);
 
-  // On-demand "Best Move from Computer" (MultiPV 3 on displayed board position)
+  // Persistent "Best Move from Computer" toggle (MultiPV 3 auto-updates on every viewed ply while ON)
   const [bestHintVisible, setBestHintVisible] = useState<boolean>(false);
   const [bestHintLoading, setBestHintLoading] = useState<boolean>(false);
   const [bestHintAnalysis, setBestHintAnalysis] = useState<EngineAnalysis | null>(null);
   const [bestHintError, setBestHintError] = useState<string | null>(null);
   const bestHintCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
+  const bestHintNonceRef = useRef<number>(0);
+  const displayedFenRef = useRef<string>(startFen);
 
   // Per-move Gemini Q&A
   const [qaMessages, setQaMessages] = useState<CoachChatMessage[]>([]);
@@ -305,7 +307,6 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     setAnalyzedCount(0);
     setAutoPlaying(false);
     setQaMessages([]);
-    setBestHintVisible(false);
     setBestHintAnalysis(null);
     setBestHintError(null);
     setSyncNotice(null);
@@ -433,57 +434,75 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation;
 
-  // Hide active best-move hint overlay when navigating to another ply; reload from cache if user toggles it on
+  // Keep displayedFenRef synced and continuously auto-compute Top 3 best moves while toggle is ON
   useEffect(() => {
-    setBestHintVisible(false);
-    setBestHintError(null);
-    const cached = bestHintCacheRef.current.get(displayedFen) ?? null;
-    setBestHintAnalysis(cached);
-  }, [displayedFen]);
+    displayedFenRef.current = displayedFen;
+    const reqNonce = ++bestHintNonceRef.current;
 
-  const handleRequestBestMoveFromComputer = useCallback(async () => {
-    if (!engineReady) return;
-    if (bestHintVisible && bestHintAnalysis?.fen === displayedFen) {
-      setBestHintVisible(false);
-      return;
-    }
-
-    const cached = bestHintCacheRef.current.get(displayedFen);
-    if (cached) {
-      setBestHintAnalysis(cached);
-      setBestHintVisible(true);
+    if (!bestHintVisible || !engineReady || loadingPgn || Boolean(pgnError)) {
+      setBestHintLoading(false);
       setBestHintError(null);
       return;
     }
 
     const checkChess = new Chess(displayedFen);
     if (checkChess.isGameOver()) {
+      setBestHintAnalysis(null);
+      setBestHintLoading(false);
       setBestHintError('Posisi ini sudah berakhir (skakmat atau remis), tidak ada langkah legal.');
-      setBestHintVisible(true);
       return;
     }
 
-    setBestHintVisible(true);
+    const targetFen = displayedFen;
+    const cached = bestHintCacheRef.current.get(targetFen);
+    if (cached) {
+      setBestHintAnalysis(cached);
+      setBestHintError(null);
+      setBestHintLoading(false);
+      return;
+    }
+
     setBestHintLoading(true);
     setBestHintError(null);
-    const targetFen = displayedFen;
 
-    try {
-      const result = await stockfishService.analyzePosition(targetFen, {
-        depth: 14,
-        multiPv: 3,
-        moveTimeMs: 700,
-      });
-      bestHintCacheRef.current.set(targetFen, result);
-      setBestHintAnalysis(result);
-    } catch (err) {
-      setBestHintError(
-        err instanceof Error ? err.message : 'Gagal menghitung langkah terbaik Stockfish.'
-      );
-    } finally {
-      setBestHintLoading(false);
-    }
-  }, [engineReady, bestHintVisible, bestHintAnalysis, displayedFen]);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await stockfishService.analyzePosition(targetFen, {
+            depth: 14,
+            multiPv: 3,
+            moveTimeMs: 700,
+          });
+          bestHintCacheRef.current.set(targetFen, result);
+          if (bestHintNonceRef.current === reqNonce && displayedFenRef.current === targetFen) {
+            setBestHintAnalysis(result);
+            setBestHintError(null);
+          }
+        } catch (err) {
+          if (bestHintNonceRef.current === reqNonce && displayedFenRef.current === targetFen) {
+            setBestHintError(
+              err instanceof Error ? err.message : 'Gagal menghitung langkah terbaik Stockfish.'
+            );
+          }
+        } finally {
+          if (bestHintNonceRef.current === reqNonce) {
+            setBestHintLoading(false);
+          }
+        }
+      })();
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [bestHintVisible, engineReady, loadingPgn, pgnError, displayedFen]);
+
+  const handleToggleBestMoveFromComputer = useCallback(() => {
+    setBestHintVisible((prev) => {
+      if (!prev && !engineReady) return false;
+      return !prev;
+    });
+  }, [engineReady]);
 
   const evalBarScore: EngineScore = useMemo(() => {
     if (bestHintVisible && bestHintAnalysis?.fen === displayedFen) {
@@ -1098,21 +1117,32 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!engineReady || bestHintLoading}
-                  onClick={() => void handleRequestBestMoveFromComputer()}
-                  title="Minta Stockfish menghitung 3 langkah terbaik pada posisi papan saat ini"
+                  aria-pressed={bestHintVisible}
+                  data-hint-toggle="review"
+                  disabled={!bestHintVisible && !engineReady}
+                  onClick={handleToggleBestMoveFromComputer}
+                  title="Aktifkan/matikan bantuan otomatis Stockfish untuk menampilkan 3 langkah terbaik pada setiap langkah yang dibuka"
                   className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 transition-colors ${
                     bestHintVisible
                       ? 'btn-accent border-transparent shadow'
                       : 'ui-surface hover:border-accent text-amber-300'
                   }`}
                 >
-                  {bestHintLoading ? (
+                  {bestHintVisible && bestHintLoading ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Lightbulb className="w-3.5 h-3.5" />
                   )}
-                  Langkah Terbaik
+                  <span>Langkah Terbaik</span>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                      bestHintVisible
+                        ? 'bg-slate-950/30 text-white'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {bestHintVisible ? 'ON' : 'OFF'}
+                  </span>
                 </button>
                 <button
                   type="button"
