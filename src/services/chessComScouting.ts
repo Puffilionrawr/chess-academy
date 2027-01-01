@@ -1,7 +1,9 @@
 import type {
+  AccuracySource,
   ChessComTimeClass,
   ColorSplitStat,
   GameOutcome,
+  LocalGameReviewAccuracy,
   OpeningStat,
   RatingPoint,
   ScoutedGame,
@@ -19,9 +21,11 @@ import type {
 const CHESS_COM_API_BASE = 'https://api.chess.com/pub';
 const CACHE_STORAGE_KEY = 'karsa_catur_scouting_cache_v1';
 const RECENT_USERS_KEY = 'karsa_catur_scouting_recent_v1';
+const LOCAL_REVIEW_ACCURACY_KEY = 'karsa_catur_local_review_acc_v1';
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_CACHED_PROFILES = 5;
 const MAX_RECENT_USERS = 8;
+const MAX_LOCAL_ACCURACY_ENTRIES = 400;
 const WINDOW_DAYS = 30;
 const MAX_STORED_LOSS_PGNS = 10;
 
@@ -530,6 +534,7 @@ export function buildScoutingReport(params: {
       openingName: opening.name,
       moveCount,
       playerAccuracy,
+      accuracySource: playerAccuracy !== null ? 'chesscom' : null,
       archiveUrl: g._archiveUrl,
       pgn: g.pgn,
     });
@@ -805,6 +810,8 @@ export function buildScoutingReport(params: {
     blackStats: finalizeColorSplit(blackStats),
     avgAccuracy: accuracyCount > 0 ? round1(accuracySum / accuracyCount) : null,
     accuracySampleCount: accuracyCount,
+    chessComAccuracyCount: accuracyCount,
+    localEngineAccuracyCount: 0,
     lossBreakdown,
     winBreakdown,
     avgMovesAll: movesCounted > 0 ? round1(totalMovesSum / movesCounted) : 0,
@@ -1141,9 +1148,10 @@ function writePersistentCache(username: string, report: ScoutingReport): void {
     const raw = localStorage.getItem(CACHE_STORAGE_KEY);
     const parsed: StoredCachePayload = raw ? (JSON.parse(raw) as StoredCachePayload) : { entries: [] };
     const now = Date.now();
-    // Keep cache compact: cap stored games to 150 and retain PGN only on recent losses (other games hydrate on demand via archiveUrl)
+    // Keep cache compact: cap stored games to 400 and retain PGN only on recent losses (other games hydrate on demand via archiveUrl)
+    const CACHE_GAME_CAP = 400;
     let keptLossPgns = 0;
-    const compactGames: ScoutedGame[] = report.last30Days.games.slice(0, 150).map((g) => {
+    const compactGames: ScoutedGame[] = report.last30Days.games.slice(0, CACHE_GAME_CAP).map((g) => {
       if (g.outcome === 'loss' && g.pgn && keptLossPgns < MAX_STORED_LOSS_PGNS) {
         keptLossPgns += 1;
         return g;
@@ -1153,11 +1161,28 @@ function writePersistentCache(username: string, report: ScoutingReport): void {
       return rest;
     });
 
+    // Preserve official Chess.com accuracy sum/count for any games truncated beyond CACHE_GAME_CAP
+    let truncatedChessComAccSum = report.last30Days.truncatedChessComAccSum ?? 0;
+    let truncatedChessComAccCount = report.last30Days.truncatedChessComAccCount ?? 0;
+    if (report.last30Days.games.length > CACHE_GAME_CAP) {
+      for (const extra of report.last30Days.games.slice(CACHE_GAME_CAP)) {
+        const isOfficial =
+          extra.accuracySource === 'chesscom' ||
+          (extra.accuracySource === undefined && extra.playerAccuracy !== null);
+        if (isOfficial && extra.playerAccuracy !== null) {
+          truncatedChessComAccSum += extra.playerAccuracy;
+          truncatedChessComAccCount += 1;
+        }
+      }
+    }
+
     const compactReport: ScoutingReport = {
       ...report,
       last30Days: {
         ...report.last30Days,
         games: compactGames,
+        truncatedChessComAccSum,
+        truncatedChessComAccCount,
       },
     };
     const filtered = (parsed.entries ?? []).filter(
@@ -1198,6 +1223,238 @@ export function saveRecentScoutedUsername(displayUsername: string): string[] {
   return next;
 }
 
+function normalizeGameKey(urlOrId: string): string {
+  return urlOrId.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+export function loadLocalReviewAccuracies(): Record<string, LocalGameReviewAccuracy> {
+  try {
+    const raw = localStorage.getItem(LOCAL_REVIEW_ACCURACY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, LocalGameReviewAccuracy>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistLocalReviewAccuracies(map: Record<string, LocalGameReviewAccuracy>): void {
+  try {
+    const entries = Object.entries(map);
+    let toWrite = map;
+    if (entries.length > MAX_LOCAL_ACCURACY_ENTRIES) {
+      entries.sort((a, b) => (b[1].reviewedAtIso || '').localeCompare(a[1].reviewedAtIso || ''));
+      toWrite = Object.fromEntries(entries.slice(0, MAX_LOCAL_ACCURACY_ENTRIES));
+    }
+    localStorage.setItem(LOCAL_REVIEW_ACCURACY_KEY, JSON.stringify(toWrite));
+  } catch {
+    // Ignore localStorage quota failures
+  }
+}
+
+export function saveLocalReviewAccuracy(
+  entry: LocalGameReviewAccuracy
+): Record<string, LocalGameReviewAccuracy> {
+  const key = normalizeGameKey(entry.gameKey);
+  const current = loadLocalReviewAccuracies();
+  const next: Record<string, LocalGameReviewAccuracy> = {
+    ...current,
+    [key]: {
+      ...entry,
+      gameKey: key,
+      whiteAccuracy: round1(entry.whiteAccuracy),
+      blackAccuracy: round1(entry.blackAccuracy),
+    },
+  };
+  persistLocalReviewAccuracies(next);
+  return next;
+}
+
+export function pruneLocalReviewAccuracies(gameKeys: string[]): void {
+  if (gameKeys.length === 0) return;
+  const current = loadLocalReviewAccuracies();
+  let changed = false;
+  for (const rawKey of gameKeys) {
+    const key = normalizeGameKey(rawKey);
+    if (key in current) {
+      delete current[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistLocalReviewAccuracies(current);
+  }
+}
+
+/**
+ * Pure reconciler applying the exact precedence rule:
+ *   Chess.com official accuracy > Local Stockfish engine accuracy > null (-)
+ *
+ * Returns the updated ScoutingReport (with recomputed 30-day average accuracy & source counts)
+ * plus any local accuracy keys superseded by official Chess.com reviews so they can be pruned.
+ */
+export function reconcileReportAccuracies(
+  report: ScoutingReport,
+  localMap: Record<string, LocalGameReviewAccuracy>
+): { report: ScoutingReport; supersededKeys: string[] } {
+  const supersededKeys: string[] = [];
+  let accuracySum = 0;
+  let accuracyCount = 0;
+  let chessComCount = 0;
+  let localEngineCount = 0;
+
+  const updatedGames: ScoutedGame[] = report.last30Days.games.map((g) => {
+    const urlKey = normalizeGameKey(g.url);
+    const idKey = normalizeGameKey(g.id);
+    const isOfficialChessCom =
+      g.accuracySource === 'chesscom' ||
+      (g.accuracySource === undefined && g.playerAccuracy !== null);
+
+    if (isOfficialChessCom && g.playerAccuracy !== null) {
+      // Official Chess.com accuracy always takes precedence over local engine estimates
+      if (urlKey in localMap) supersededKeys.push(urlKey);
+      if (idKey !== urlKey && idKey in localMap) supersededKeys.push(idKey);
+
+      accuracySum += g.playerAccuracy;
+      accuracyCount += 1;
+      chessComCount += 1;
+
+      return {
+        ...g,
+        accuracySource: 'chesscom' as AccuracySource,
+        accuracyEngineLabel: undefined,
+      };
+    }
+
+    const localHit = localMap[urlKey] ?? localMap[idKey] ?? null;
+    if (localHit) {
+      const localAcc = round1(
+        g.playerColor === 'w' ? localHit.whiteAccuracy : localHit.blackAccuracy
+      );
+      accuracySum += localAcc;
+      accuracyCount += 1;
+      localEngineCount += 1;
+
+      return {
+        ...g,
+        playerAccuracy: localAcc,
+        accuracySource: 'engine' as AccuracySource,
+        accuracyEngineLabel: localHit.engineLabel,
+      };
+    }
+
+    return {
+      ...g,
+      playerAccuracy: null,
+      accuracySource: null,
+      accuracyEngineLabel: undefined,
+    };
+  });
+
+  const truncatedSum = report.last30Days.truncatedChessComAccSum ?? 0;
+  const truncatedCount = report.last30Days.truncatedChessComAccCount ?? 0;
+  const totalAccSum = accuracySum + truncatedSum;
+  const totalAccCount = accuracyCount + truncatedCount;
+  const totalChessComCount = chessComCount + truncatedCount;
+
+  const nextReport: ScoutingReport = {
+    ...report,
+    last30Days: {
+      ...report.last30Days,
+      games: updatedGames,
+      avgAccuracy: totalAccCount > 0 ? round1(totalAccSum / totalAccCount) : null,
+      accuracySampleCount: totalAccCount,
+      chessComAccuracyCount: totalChessComCount,
+      localEngineAccuracyCount: localEngineCount,
+    },
+  };
+
+  return { report: nextReport, supersededKeys };
+}
+
+/**
+ * Records a completed local Stockfish review for a scouted game and updates the active report + caches
+ * ONLY if the game does not already have an official Chess.com accuracy.
+ */
+export function recordLocalGameReviewAccuracy(
+  currentReport: ScoutingReport,
+  game: ScoutedGame,
+  entry: Omit<LocalGameReviewAccuracy, 'gameKey'>
+): { report: ScoutingReport; updated: boolean; keptChessCom: boolean } {
+  const isOfficialChessCom =
+    game.accuracySource === 'chesscom' ||
+    (game.accuracySource === undefined && game.playerAccuracy !== null);
+
+  if (isOfficialChessCom) {
+    return { report: currentReport, updated: false, keptChessCom: true };
+  }
+
+  const gameKey = normalizeGameKey(game.url || game.id);
+  const nextLocalMap = saveLocalReviewAccuracy({ ...entry, gameKey });
+  const { report: reconciled } = reconcileReportAccuracies(currentReport, nextLocalMap);
+
+  const username = currentReport.profile.username.toLowerCase();
+  const existingMem = memoryCache.get(username);
+  memoryCache.set(username, {
+    expiresAt: existingMem?.expiresAt ?? Date.now() + CACHE_TTL_MS,
+    report: reconciled,
+  });
+  writePersistentCache(username, reconciled);
+
+  return { report: reconciled, updated: true, keptChessCom: false };
+}
+
+/**
+ * Upgrades a game in the active report + caches to official Chess.com accuracy when newly detected
+ * (e.g. during on-demand archive PGN hydration), automatically pruning any superseded local estimate.
+ */
+export function applyOfficialChessComAccuracy(
+  currentReport: ScoutingReport,
+  game: ScoutedGame,
+  whiteAccuracy: number,
+  blackAccuracy: number
+): ScoutingReport {
+  const targetUrlKey = normalizeGameKey(game.url);
+  const targetIdKey = normalizeGameKey(game.id);
+  const officialAcc = round1(game.playerColor === 'w' ? whiteAccuracy : blackAccuracy);
+
+  const patchedGames = currentReport.last30Days.games.map((g) => {
+    const matches =
+      normalizeGameKey(g.url) === targetUrlKey || normalizeGameKey(g.id) === targetIdKey;
+    if (!matches) return g;
+    return {
+      ...g,
+      playerAccuracy: officialAcc,
+      accuracySource: 'chesscom' as AccuracySource,
+      accuracyEngineLabel: undefined,
+    };
+  });
+
+  const patchedReport: ScoutingReport = {
+    ...currentReport,
+    last30Days: {
+      ...currentReport.last30Days,
+      games: patchedGames,
+    },
+  };
+
+  const { report: reconciled, supersededKeys } = reconcileReportAccuracies(
+    patchedReport,
+    loadLocalReviewAccuracies()
+  );
+  pruneLocalReviewAccuracies([targetUrlKey, targetIdKey, ...supersededKeys]);
+
+  const username = currentReport.profile.username.toLowerCase();
+  const existingMem = memoryCache.get(username);
+  memoryCache.set(username, {
+    expiresAt: existingMem?.expiresAt ?? Date.now() + CACHE_TTL_MS,
+    report: reconciled,
+  });
+  writePersistentCache(username, reconciled);
+
+  return reconciled;
+}
+
 /**
  * Fetches complete scouting data from Chess.com PubAPI sequentially (to respect rate limits)
  * with memory + localStorage 15-minute caching.
@@ -1216,14 +1473,25 @@ export async function fetchChessComScoutingReport(
   const username = parsed.username;
 
   if (!options?.forceRefresh) {
+    const localAccMap = loadLocalReviewAccuracies();
     const memHit = memoryCache.get(username);
     if (memHit && memHit.expiresAt > Date.now()) {
-      return { ...memHit.report, fromCache: true };
+      const { report: reconciled, supersededKeys } = reconcileReportAccuracies(
+        { ...memHit.report, fromCache: true },
+        localAccMap
+      );
+      pruneLocalReviewAccuracies(supersededKeys);
+      return reconciled;
     }
     const diskHit = readPersistentCache(username);
     if (diskHit) {
-      memoryCache.set(username, { expiresAt: Date.now() + CACHE_TTL_MS, report: diskHit });
-      return diskHit;
+      const { report: reconciled, supersededKeys } = reconcileReportAccuracies(
+        diskHit,
+        localAccMap
+      );
+      pruneLocalReviewAccuracies(supersededKeys);
+      memoryCache.set(username, { expiresAt: Date.now() + CACHE_TTL_MS, report: reconciled });
+      return reconciled;
     }
   }
 
@@ -1264,12 +1532,17 @@ export async function fetchChessComScoutingReport(
     }
 
     options?.onProgress?.('Menghitung tren rating, repertoar opening, dan pola kelemahan...');
-    const report = buildScoutingReport({
+    const rawReport = buildScoutingReport({
       username,
       rawPlayer,
       rawStats,
       rawGames: allRawGames,
     });
+    const { report, supersededKeys } = reconcileReportAccuracies(
+      rawReport,
+      loadLocalReviewAccuracies()
+    );
+    pruneLocalReviewAccuracies(supersededKeys);
 
     memoryCache.set(username, { expiresAt: Date.now() + CACHE_TTL_MS, report });
     writePersistentCache(username, report);
@@ -1305,7 +1578,10 @@ export function getCachedGamePgn(game: Pick<ScoutedGame, 'id' | 'url' | 'pgn'>):
  */
 export async function ensureScoutedGamePgn(
   game: ScoutedGame,
-  username: string
+  username: string,
+  options?: {
+    onChessComAccuracyFound?: (whiteAcc: number, blackAcc: number) => void;
+  }
 ): Promise<string> {
   const existing = getCachedGamePgn(game);
   if (existing) return existing;
@@ -1328,8 +1604,16 @@ export async function ensureScoutedGamePgn(
     if (raw.pgn && raw.url) {
       pgnMemoryStore.set(raw.url, raw.pgn);
     }
-    if (raw.url === game.url && raw.pgn) {
-      matchedPgn = raw.pgn;
+    if (raw.url === game.url) {
+      if (raw.pgn) {
+        matchedPgn = raw.pgn;
+      }
+      if (
+        typeof raw.accuracies?.white === 'number' &&
+        typeof raw.accuracies?.black === 'number'
+      ) {
+        options?.onChessComAccuracyFound?.(raw.accuracies.white, raw.accuracies.black);
+      }
     }
   }
 
@@ -1531,16 +1815,22 @@ export function buildScoutingMarkdown(
   if (last30Days.games.length > 0) {
     lines.push(`## ${aiSectionNum + 1}. Cuplikan Partai Terbaru (Maks. 15 Partai)`);
     lines.push('');
-    lines.push('| Tanggal | Mode | Warna | Lawan | Hasil | Cara | Langkah | Pembukaan |');
-    lines.push('| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |');
+    lines.push('| Tanggal | Mode | Warna | Lawan | Hasil | Cara | Langkah | Akurasi | Pembukaan |');
+    lines.push('| :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | :--- |');
     for (const g of last30Days.games.slice(0, 15)) {
       const resLabel = g.outcome === 'win' ? 'Menang' : g.outcome === 'loss' ? 'Kalah' : 'Remis';
+      const accLabel =
+        g.playerAccuracy !== null
+          ? g.accuracySource === 'engine'
+            ? `${g.playerAccuracy}% (${g.accuracyEngineLabel ?? 'Stockfish'})`
+            : `${g.playerAccuracy}%`
+          : '-';
       lines.push(
         `| ${formatDateId(g.endTimeUnix)} | ${TIME_CLASS_LABELS[g.timeClass]} | ${
           g.playerColor === 'w' ? 'Putih' : 'Hitam'
         } | ${g.opponentUsername} (${g.opponentRating}) | ${resLabel} | ${g.terminationLabel} | ${
           g.moveCount || '-'
-        } | [${g.openingName}](${g.url}) |`
+        } | ${accLabel} | [${g.openingName}](${g.url}) |`
       );
     }
     lines.push('');

@@ -2,6 +2,17 @@ export type ChessComTimeClass = 'rapid' | 'blitz' | 'bullet' | 'daily';
 
 export type GameOutcome = 'win' | 'loss' | 'draw';
 
+export type AccuracySource = 'chesscom' | 'engine';
+
+export interface LocalGameReviewAccuracy {
+  gameKey: string;
+  whiteAccuracy: number;
+  blackAccuracy: number;
+  engineLabel: string;
+  preset: 'fast' | 'deep';
+  reviewedAtIso: string;
+}
+
 export type TerminationCategory =
   | 'checkmate'
   | 'resigned'
@@ -61,6 +72,10 @@ export interface ScoutedGame {
   openingName: string;
   moveCount: number;
   playerAccuracy: number | null;
+  /** Origin of `playerAccuracy`: official Chess.com review or local Stockfish engine review */
+  accuracySource?: AccuracySource | null;
+  /** Short engine label when `accuracySource === 'engine'` (e.g. "SF 19 Lite", "SF 19 Full") */
+  accuracyEngineLabel?: string;
   /** Monthly archive URL used for on-demand PGN hydration when loaded from compact localStorage cache */
   archiveUrl?: string;
   /** PGN retained in memory or hydrated on demand for Stockfish review/scanning */
@@ -156,6 +171,11 @@ export interface Scouting30DaySummary {
   blackStats: ColorSplitStat;
   avgAccuracy: number | null;
   accuracySampleCount: number;
+  chessComAccuracyCount?: number;
+  localEngineAccuracyCount?: number;
+  /** Preserved Chess.com accuracy sum/count for games truncated beyond localStorage cache cap */
+  truncatedChessComAccSum?: number;
+  truncatedChessComAccCount?: number;
   lossBreakdown: TerminationBreakdown;
   winBreakdown: TerminationBreakdown;
   avgMovesAll: number;

@@ -2415,6 +2415,7 @@ export function App() {
               geminiApiKey={settings.geminiApiKey}
               geminiModel={settings.geminiModel}
               engineReady={engineStatus === 'ready'}
+              activeEngineLabel={engineBadgeLabel}
               onOpenSettings={() => setSettingsOpen(true)}
             />
           </Suspense>

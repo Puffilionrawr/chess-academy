@@ -48,7 +48,7 @@ import type {
   MoveRecord,
   PieceColor,
 } from '../types/chess';
-import type { ScoutedGame } from '../types/scouting';
+import type { LocalGameReviewAccuracy, ScoutedGame } from '../types/scouting';
 import {
   CLASSIFICATION_META,
   PIECE_NAMES_ID,
@@ -65,10 +65,20 @@ interface GameReviewViewProps {
   scoutedDisplayUsername: string;
   boardTheme: BoardTheme;
   engineReady: boolean;
+  activeEngineLabel: string;
   geminiApiKey: string;
   geminiModel: GeminiModelId;
   onBack: () => void;
   onOpenSettings: () => void;
+  onReviewCompleted?: (
+    game: ScoutedGame,
+    entry: Omit<LocalGameReviewAccuracy, 'gameKey'>
+  ) => { updated: boolean; keptChessCom: boolean };
+  onChessComAccuracyFound?: (
+    game: ScoutedGame,
+    whiteAccuracy: number,
+    blackAccuracy: number
+  ) => void;
 }
 
 const SUMMARY_TIERS: MoveClassification[] = [
@@ -98,10 +108,13 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   scoutedDisplayUsername,
   boardTheme,
   engineReady,
+  activeEngineLabel,
   geminiApiKey,
   geminiModel,
   onBack,
   onOpenSettings,
+  onReviewCompleted,
+  onChessComAccuracyFound,
 }) => {
   const [startFen, setStartFen] = useState<string>(() => new Chess().fen());
   const [moves, setMoves] = useState<MoveRecord[]>([]);
@@ -118,6 +131,12 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const [analysisAborted, setAnalysisAborted] = useState<boolean>(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [autoPlaying, setAutoPlaying] = useState<boolean>(false);
+  const [syncNotice, setSyncNotice] = useState<
+    | { kind: 'updated_engine'; accuracy: number; engineLabel: string }
+    | { kind: 'kept_chesscom'; officialAccuracy: number }
+    | { kind: 'upgraded_chesscom'; officialAccuracy: number }
+    | null
+  >(null);
 
   // On-demand "Best Move from Computer" (MultiPV 3 on displayed board position)
   const [bestHintVisible, setBestHintVisible] = useState<boolean>(false);
@@ -135,6 +154,26 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const parsedRef = useRef<ReturnType<typeof parsePgnForReview> | null>(null);
   const movesRef = useRef<MoveRecord[]>([]);
   const runNonceRef = useRef<number>(0);
+  const gameRef = useRef<ScoutedGame>(game);
+  const activeEngineLabelRef = useRef<string>(activeEngineLabel);
+  const onReviewCompletedRef = useRef(onReviewCompleted);
+  const onChessComAccuracyFoundRef = useRef(onChessComAccuracyFound);
+
+  useEffect(() => {
+    gameRef.current = game;
+  }, [game]);
+
+  useEffect(() => {
+    activeEngineLabelRef.current = activeEngineLabel;
+  }, [activeEngineLabel]);
+
+  useEffect(() => {
+    onReviewCompletedRef.current = onReviewCompleted;
+  }, [onReviewCompleted]);
+
+  useEffect(() => {
+    onChessComAccuracyFoundRef.current = onChessComAccuracyFound;
+  }, [onChessComAccuracyFound]);
 
   useEffect(() => {
     movesRef.current = moves;
@@ -188,7 +227,9 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       setAnalysisAborted(false);
       setAnalysisError(null);
       setAnalyzedCount(0);
-      setMoves(parsed.provisionalMoves);
+      setSyncNotice(null);
+      const localMoves: MoveRecord[] = [...parsed.provisionalMoves];
+      setMoves(localMoves);
 
       try {
         await analyzeFullGameWithStockfish({
@@ -197,6 +238,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
           signal: controller.signal,
           onMoveAnalyzed: (idx, record) => {
             if (runNonceRef.current !== myNonce) return;
+            localMoves[idx] = record;
             setMoves((prev) => {
               const next = [...prev];
               next[idx] = {
@@ -208,6 +250,35 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
             setAnalyzedCount(idx + 1);
           },
         });
+
+        // Sync completed engine accuracy back into the Scouting report (never overwriting official Chess.com accuracy)
+        if (runNonceRef.current === myNonce && localMoves.length > 0) {
+          const finalStats = computeDualPlayerReviewStats(localMoves, localMoves.length);
+          const curGame = gameRef.current;
+          const engineLabel = activeEngineLabelRef.current || 'Stockfish';
+          const outcome = onReviewCompletedRef.current?.(curGame, {
+            whiteAccuracy: finalStats.whiteAccuracy,
+            blackAccuracy: finalStats.blackAccuracy,
+            engineLabel,
+            preset: targetPreset,
+            reviewedAtIso: new Date().toISOString(),
+          });
+
+          if (outcome?.updated) {
+            const targetAcc =
+              curGame.playerColor === 'w' ? finalStats.whiteAccuracy : finalStats.blackAccuracy;
+            setSyncNotice({
+              kind: 'updated_engine',
+              accuracy: targetAcc,
+              engineLabel,
+            });
+          } else if (outcome?.keptChessCom && curGame.playerAccuracy !== null) {
+            setSyncNotice({
+              kind: 'kept_chesscom',
+              officialAccuracy: curGame.playerAccuracy,
+            });
+          }
+        }
       } catch (err) {
         if (runNonceRef.current !== myNonce) return;
         if (err instanceof Error && err.message === 'REVIEW_ABORTED') {
@@ -240,10 +311,23 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     setBestHintVisible(false);
     setBestHintAnalysis(null);
     setBestHintError(null);
+    setSyncNotice(null);
     bestHintCacheRef.current.clear();
-    setOrientation(game.playerColor);
+    const targetGame = gameRef.current;
+    setOrientation(targetGame.playerColor);
 
-    ensureScoutedGamePgn(game, scoutedDisplayUsername)
+    ensureScoutedGamePgn(targetGame, scoutedDisplayUsername, {
+      onChessComAccuracyFound: (whiteAcc, blackAcc) => {
+        if (!active) return;
+        const cur = gameRef.current;
+        if (cur.accuracySource !== 'chesscom') {
+          onChessComAccuracyFoundRef.current?.(cur, whiteAcc, blackAcc);
+          const officialAcc =
+            Math.round((cur.playerColor === 'w' ? whiteAcc : blackAcc) * 10) / 10;
+          setSyncNotice({ kind: 'upgraded_chesscom', officialAccuracy: officialAcc });
+        }
+      },
+    })
       .then((pgnText) => {
         if (!active) return;
         const parsed = parsePgnForReview(pgnText);
@@ -268,7 +352,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       active = false;
       abortRef.current?.abort();
     };
-  }, [game, scoutedDisplayUsername]);
+  }, [game.id, game.url, scoutedDisplayUsername]);
 
   // Auto-start progressive Stockfish review once PGN is parsed and engine is ready
   useEffect(() => {
@@ -796,6 +880,38 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                 style={{ width: `${progressPct}%` }}
               />
             </div>
+
+            {syncNotice && (
+              <div
+                data-review-sync-status={syncNotice.kind}
+                className={`rounded-lg px-3 py-1.5 text-[11px] border flex flex-wrap items-center justify-between gap-2 ${
+                  syncNotice.kind === 'updated_engine'
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                    : 'bg-sky-500/10 border-sky-500/35 text-sky-200'
+                }`}
+              >
+                <span>
+                  {syncNotice.kind === 'updated_engine' ? (
+                    <>
+                      Akurasi daftar scouting diperbarui otomatis:{' '}
+                      <strong className="font-mono text-white">{syncNotice.accuracy}%</strong>{' '}
+                      <span className="text-emerald-300">({syncNotice.engineLabel})</span>. Akan otomatis diganti jika nanti direview di Chess.com.
+                    </>
+                  ) : syncNotice.kind === 'upgraded_chesscom' ? (
+                    <>
+                      Akurasi resmi Chess.com baru ditemukan di arsip dan langsung menggantikan estimasi lokal:{' '}
+                      <strong className="font-mono text-white">{syncNotice.officialAccuracy}%</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Partai ini sudah memiliki akurasi resmi Chess.com (
+                      <strong className="font-mono text-white">{syncNotice.officialAccuracy}%</strong>
+                      ), sehingga nilai resmi tetap dipertahankan di daftar scouting.
+                    </>
+                  )}
+                </span>
+              </div>
+            )}
           </div>
         )}
 

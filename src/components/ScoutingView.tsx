@@ -30,9 +30,11 @@ import {
 } from 'lucide-react';
 import {
   TIME_CLASS_LABELS,
+  applyOfficialChessComAccuracy,
   buildScoutingMarkdown,
   fetchChessComScoutingReport,
   loadRecentScoutedUsernames,
+  recordLocalGameReviewAccuracy,
 } from '../services/chessComScouting';
 import { analyzeScoutingWithGemini } from '../services/geminiCoach';
 import {
@@ -43,6 +45,7 @@ import type { GeminiModelId } from '../types/chess';
 import type {
   ChessComTimeClass,
   GameOutcome,
+  LocalGameReviewAccuracy,
   OpeningStat,
   ScoutedGame,
   ScoutingReport,
@@ -58,6 +61,7 @@ interface ScoutingViewProps {
   geminiApiKey: string;
   geminiModel: GeminiModelId;
   engineReady: boolean;
+  activeEngineLabel: string;
   onOpenSettings: () => void;
 }
 
@@ -275,6 +279,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   geminiApiKey,
   geminiModel,
   engineReady,
+  activeEngineLabel,
   onOpenSettings,
 }) => {
   const [query, setQuery] = useState('');
@@ -582,6 +587,42 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     [report, handleOpenGameReview]
   );
 
+  const handleReviewCompleted = useCallback(
+    (
+      reviewedGame: ScoutedGame,
+      entry: Omit<LocalGameReviewAccuracy, 'gameKey'>
+    ): { updated: boolean; keptChessCom: boolean } => {
+      if (!report) return { updated: false, keptChessCom: false };
+      const res = recordLocalGameReviewAccuracy(report, reviewedGame, entry);
+      if (res.updated) {
+        setReport(res.report);
+        const refreshed = res.report.last30Days.games.find(
+          (g) => g.id === reviewedGame.id || g.url === reviewedGame.url
+        );
+        if (refreshed) {
+          setReviewingGame(refreshed);
+        }
+      }
+      return { updated: res.updated, keptChessCom: res.keptChessCom };
+    },
+    [report]
+  );
+
+  const handleChessComAccuracyDiscovered = useCallback(
+    (targetGame: ScoutedGame, whiteAcc: number, blackAcc: number) => {
+      if (!report) return;
+      const upgraded = applyOfficialChessComAccuracy(report, targetGame, whiteAcc, blackAcc);
+      setReport(upgraded);
+      const refreshed = upgraded.last30Days.games.find(
+        (g) => g.id === targetGame.id || g.url === targetGame.url
+      );
+      if (refreshed) {
+        setReviewingGame(refreshed);
+      }
+    },
+    [report]
+  );
+
   if (report && reviewingGame) {
     return (
       <GameReviewView
@@ -589,10 +630,13 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         scoutedDisplayUsername={report.profile.displayUsername}
         boardTheme={boardTheme}
         engineReady={engineReady}
+        activeEngineLabel={activeEngineLabel}
         geminiApiKey={geminiApiKey}
         geminiModel={geminiModel}
         onBack={() => setReviewingGame(null)}
         onOpenSettings={onOpenSettings}
+        onReviewCompleted={handleReviewCompleted}
+        onChessComAccuracyFound={handleChessComAccuracyDiscovered}
       />
     );
   }
@@ -1132,7 +1176,9 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                   <div className="rounded-xl ui-surface-deep border border-slate-800 p-3">
                     <div className="text-[11px] text-slate-400">
                       {report.last30Days.avgAccuracy !== null
-                        ? 'Akurasi Chess.com'
+                        ? (report.last30Days.localEngineAccuracyCount ?? 0) > 0
+                          ? 'Rata-Rata Akurasi'
+                          : 'Akurasi Chess.com'
                         : 'Streak & Tilt'}
                     </div>
                     {report.last30Days.avgAccuracy !== null ? (
@@ -1141,7 +1187,9 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                           {report.last30Days.avgAccuracy}%
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          Dari {report.last30Days.accuracySampleCount} game tereview
+                          {(report.last30Days.localEngineAccuracyCount ?? 0) > 0
+                            ? `${report.last30Days.chessComAccuracyCount ?? 0} Chess.com · ${report.last30Days.localEngineAccuracyCount} lokal`
+                            : `Dari ${report.last30Days.accuracySampleCount} game tereview`}
                         </div>
                       </>
                     ) : (
@@ -1585,8 +1633,28 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                         <td className="px-3 py-2.5 text-right font-mono text-slate-300">
                           {g.moveCount || '-'}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-300">
-                          {g.playerAccuracy !== null ? `${g.playerAccuracy}%` : '-'}
+                        <td className="px-3 py-2.5 text-right font-mono text-slate-300 whitespace-nowrap">
+                          {g.playerAccuracy !== null ? (
+                            g.accuracySource === 'engine' ? (
+                              <div
+                                title={`Akurasi dari review lokal (${g.accuracyEngineLabel ?? 'Stockfish'}). Akan otomatis diganti versi Chess.com jika partai ini direview di Chess.com (klik Muat Ulang).`}
+                                className="inline-flex flex-col items-end leading-tight"
+                              >
+                                <span className="text-accent-light font-bold">
+                                  {g.playerAccuracy}%
+                                </span>
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-accent-soft border border-accent text-accent-light font-semibold">
+                                  {g.accuracyEngineLabel ?? 'Engine'}
+                                </span>
+                              </div>
+                            ) : (
+                              <span title="Akurasi resmi dari Chess.com">
+                                {g.playerAccuracy}%
+                              </span>
+                            )
+                          ) : (
+                            '-'
+                          )}
                         </td>
                         <td className="px-4 py-2.5 text-right no-print whitespace-nowrap">
                           <button

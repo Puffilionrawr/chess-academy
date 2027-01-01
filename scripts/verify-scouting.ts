@@ -5,6 +5,7 @@ import {
   formatAccountAge,
   normalizeChessComOpeningName,
   parseChessComInput,
+  reconcileReportAccuracies,
   selectRelevantArchiveUrls,
   type RawChessComGame,
 } from '../src/services/chessComScouting.ts';
@@ -285,5 +286,128 @@ assert(
   dualStats.whiteAccuracy > dualStats.blackAccuracy && dualStats.blackCounts.blunder === 1,
   `computeDualPlayerReviewStats reflects White (${dualStats.whiteAccuracy}%) > Black (${dualStats.blackAccuracy}%) with 1 Black blunder`
 );
+
+// 6. Local Engine Accuracy Sync & Chess.com Precedence Reconciliation
+{
+  const accNow = Date.UTC(2026, 11, 31, 12, 0, 0);
+  const accNowSec = Math.floor(accNow / 1000);
+  const baseGames: RawChessComGame[] = [
+    {
+      url: 'https://www.chess.com/game/live/acc-unreviewed',
+      end_time: accNowSec - 3600,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      white: { username: 'TheGreatTomo', rating: 1450, result: 'win' },
+      black: { username: 'OppA', rating: 1440, result: 'resigned' },
+      // No Chess.com accuracies yet!
+    },
+    {
+      url: 'https://www.chess.com/game/live/acc-official',
+      end_time: accNowSec - 7200,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      white: { username: 'OppB', rating: 1460, result: 'win' },
+      black: { username: 'TheGreatTomo', rating: 1440, result: 'resigned' },
+      accuracies: { white: 88.5, black: 74.2 },
+    },
+  ];
+
+  const initialRep = buildScoutingReport({
+    username: 'thegreattomo',
+    rawPlayer: { username: 'TheGreatTomo', joined: accNowSec - 86_400 * 100 },
+    rawStats: {},
+    rawGames: baseGames,
+    nowMs: accNow,
+  });
+
+  const gUnrev0 = initialRep.last30Days.games.find((g) => g.url.endsWith('acc-unreviewed'))!;
+  const gOff0 = initialRep.last30Days.games.find((g) => g.url.endsWith('acc-official'))!;
+  assert(
+    gUnrev0.playerAccuracy === null && gUnrev0.accuracySource === null,
+    'Unreviewed Chess.com game starts with playerAccuracy=null and accuracySource=null'
+  );
+  assert(
+    gOff0.playerAccuracy === 74.2 && gOff0.accuracySource === 'chesscom',
+    'Reviewed Chess.com game starts with official accuracy 74.2 and accuracySource="chesscom"'
+  );
+
+  // Local engine reviews BOTH games -> should update unreviewed game ONLY, and NEVER overwrite Chess.com game
+  const localMap = {
+    'https://www.chess.com/game/live/acc-unreviewed': {
+      gameKey: 'https://www.chess.com/game/live/acc-unreviewed',
+      whiteAccuracy: 83.6,
+      blackAccuracy: 69.1,
+      engineLabel: 'SF 19 Lite',
+      preset: 'fast' as const,
+      reviewedAtIso: new Date(accNow).toISOString(),
+    },
+    'https://www.chess.com/game/live/acc-official': {
+      gameKey: 'https://www.chess.com/game/live/acc-official',
+      whiteAccuracy: 91.0,
+      blackAccuracy: 60.0,
+      engineLabel: 'SF 19 Lite',
+      preset: 'fast' as const,
+      reviewedAtIso: new Date(accNow).toISOString(),
+    },
+  };
+
+  const step1 = reconcileReportAccuracies(initialRep, localMap);
+  const gUnrev1 = step1.report.last30Days.games.find((g) => g.url.endsWith('acc-unreviewed'))!;
+  const gOff1 = step1.report.last30Days.games.find((g) => g.url.endsWith('acc-official'))!;
+
+  assert(
+    gUnrev1.playerAccuracy === 83.6 &&
+      gUnrev1.accuracySource === 'engine' &&
+      gUnrev1.accuracyEngineLabel === 'SF 19 Lite',
+    'Unreviewed game adopts local engine accuracy (83.6%, SF 19 Lite)'
+  );
+  assert(
+    gOff1.playerAccuracy === 74.2 &&
+      gOff1.accuracySource === 'chesscom' &&
+      gOff1.accuracyEngineLabel === undefined,
+    'Official Chess.com game keeps 74.2% and is NEVER overwritten by local engine accuracy'
+  );
+  assert(
+    step1.supersededKeys.includes('https://www.chess.com/game/live/acc-official'),
+    'Official Chess.com game flags superseded local entry for pruning'
+  );
+  assert(
+    step1.report.last30Days.accuracySampleCount === 2 &&
+      step1.report.last30Days.chessComAccuracyCount === 1 &&
+      step1.report.last30Days.localEngineAccuracyCount === 1 &&
+      step1.report.last30Days.avgAccuracy === 78.9,
+    `30-day accuracy summary averages Chess.com (74.2) + local engine (83.6) = 78.9% (got ${step1.report.last30Days.avgAccuracy})`
+  );
+
+  // Now simulate Chess.com later reviewing the previously unreviewed game (white: 86.4)!
+  const refreshedRawGames: RawChessComGame[] = [
+    {
+      ...baseGames[0],
+      accuracies: { white: 86.4, black: 71.0 },
+    },
+    baseGames[1],
+  ];
+  const freshReport = buildScoutingReport({
+    username: 'thegreattomo',
+    rawPlayer: { username: 'TheGreatTomo', joined: accNowSec - 86_400 * 100 },
+    rawStats: {},
+    rawGames: refreshedRawGames,
+    nowMs: accNow,
+  });
+  const step2 = reconcileReportAccuracies(freshReport, localMap);
+  const gUpgraded = step2.report.last30Days.games.find((g) => g.url.endsWith('acc-unreviewed'))!;
+
+  assert(
+    gUpgraded.playerAccuracy === 86.4 &&
+      gUpgraded.accuracySource === 'chesscom' &&
+      gUpgraded.accuracyEngineLabel === undefined &&
+      step2.supersededKeys.includes('https://www.chess.com/game/live/acc-unreviewed'),
+    'Once reviewed on Chess.com, game automatically upgrades from local engine (83.6%) to official Chess.com (86.4%) and prunes local entry'
+  );
+}
 
 console.log('\nAll scouting & dual-player game review verification checks passed!');
