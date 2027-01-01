@@ -11,7 +11,7 @@ import {
   scoreToSideWinPct,
 } from '../utils/chessHelpers';
 
-export type ReviewDepthPreset = 'fast' | 'deep';
+export type ReviewDepthPreset = 'deep';
 
 export interface ReviewPresetConfig {
   id: ReviewDepthPreset;
@@ -23,21 +23,13 @@ export interface ReviewPresetConfig {
 }
 
 export const REVIEW_PRESETS: Record<ReviewDepthPreset, ReviewPresetConfig> = {
-  fast: {
-    id: 'fast',
-    label: 'Cepat (Depth 10)',
-    depth: 10,
-    moveTimeMs: 140,
-    multiPv: 2,
-    description: 'Cepat untuk meninjau partai penuh (~5 sampai 12 detik).',
-  },
   deep: {
     id: 'deep',
     label: 'Mendalam (Depth 14)',
     depth: 14,
     moveTimeMs: 360,
     multiPv: 2,
-    description: 'Evaluasi lebih tajam untuk taktik rumit dan deteksi Brilian/Hebat.',
+    description: 'Evaluasi mendalam Stockfish (Depth 14) untuk taktik tajam, endgame, dan deteksi Brilian/Hebat.',
   },
 };
 
@@ -354,11 +346,11 @@ export function computeDualPlayerReviewStats(
  */
 export async function analyzeFullGameWithStockfish(params: {
   parsed: ParsedPgnGame;
-  preset: ReviewDepthPreset;
+  preset?: ReviewDepthPreset;
   signal?: AbortSignal;
   onMoveAnalyzed?: (index: number, record: MoveRecord, totalMoves: number) => void;
 }): Promise<MoveRecord[]> {
-  const { parsed, preset, signal, onMoveAnalyzed } = params;
+  const { parsed, preset = 'deep', signal, onMoveAnalyzed } = params;
   const cfg = REVIEW_PRESETS[preset];
   const { startFen, steps } = parsed;
 

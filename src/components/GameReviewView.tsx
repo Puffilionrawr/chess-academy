@@ -27,7 +27,6 @@ import {
 import { ensureScoutedGamePgn, TIME_CLASS_LABELS } from '../services/chessComScouting';
 import {
   REVIEW_PRESETS,
-  type ReviewDepthPreset,
   analyzeFullGameWithStockfish,
   computeDualPlayerReviewStats,
   parsePgnForReview,
@@ -122,7 +121,6 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const [viewPly, setViewPly] = useState<number>(0);
   const [orientation, setOrientation] = useState<PieceColor>(game.playerColor);
   const [showBestArrow, setShowBestArrow] = useState<boolean>(true);
-  const [preset, setPreset] = useState<ReviewDepthPreset>('fast');
 
   // Lifecycle state
   const [loadingPgn, setLoadingPgn] = useState<boolean>(true);
@@ -212,90 +210,87 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     [game, scoutedDisplayUsername]
   );
 
-  const startEngineAnalysis = useCallback(
-    async (targetPreset: ReviewDepthPreset) => {
-      const parsed = parsedRef.current;
-      if (!parsed || parsed.steps.length === 0 || !engineReady) return;
+  const startEngineAnalysis = useCallback(async () => {
+    const parsed = parsedRef.current;
+    if (!parsed || parsed.steps.length === 0 || !engineReady) return;
 
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      runNonceRef.current += 1;
-      const myNonce = runNonceRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    runNonceRef.current += 1;
+    const myNonce = runNonceRef.current;
 
-      setIsAnalyzing(true);
-      setAnalysisAborted(false);
-      setAnalysisError(null);
-      setAnalyzedCount(0);
-      setSyncNotice(null);
-      const localMoves: MoveRecord[] = [...parsed.provisionalMoves];
-      setMoves(localMoves);
+    setIsAnalyzing(true);
+    setAnalysisAborted(false);
+    setAnalysisError(null);
+    setAnalyzedCount(0);
+    setSyncNotice(null);
+    const localMoves: MoveRecord[] = [...parsed.provisionalMoves];
+    setMoves(localMoves);
 
-      try {
-        await analyzeFullGameWithStockfish({
-          parsed,
-          preset: targetPreset,
-          signal: controller.signal,
-          onMoveAnalyzed: (idx, record) => {
-            if (runNonceRef.current !== myNonce) return;
-            localMoves[idx] = record;
-            setMoves((prev) => {
-              const next = [...prev];
-              next[idx] = {
-                ...record,
-                aiCoach: prev[idx]?.aiCoach,
-              };
-              return next;
-            });
-            setAnalyzedCount(idx + 1);
-          },
+    try {
+      await analyzeFullGameWithStockfish({
+        parsed,
+        preset: 'deep',
+        signal: controller.signal,
+        onMoveAnalyzed: (idx, record) => {
+          if (runNonceRef.current !== myNonce) return;
+          localMoves[idx] = record;
+          setMoves((prev) => {
+            const next = [...prev];
+            next[idx] = {
+              ...record,
+              aiCoach: prev[idx]?.aiCoach,
+            };
+            return next;
+          });
+          setAnalyzedCount(idx + 1);
+        },
+      });
+
+      // Sync completed engine accuracy back into the Scouting report (never overwriting official Chess.com accuracy)
+      if (runNonceRef.current === myNonce && localMoves.length > 0) {
+        const finalStats = computeDualPlayerReviewStats(localMoves, localMoves.length);
+        const curGame = gameRef.current;
+        const engineLabel = activeEngineLabelRef.current || 'Stockfish';
+        const outcome = onReviewCompletedRef.current?.(curGame, {
+          whiteAccuracy: finalStats.whiteAccuracy,
+          blackAccuracy: finalStats.blackAccuracy,
+          engineLabel,
+          preset: 'deep',
+          reviewedAtIso: new Date().toISOString(),
         });
 
-        // Sync completed engine accuracy back into the Scouting report (never overwriting official Chess.com accuracy)
-        if (runNonceRef.current === myNonce && localMoves.length > 0) {
-          const finalStats = computeDualPlayerReviewStats(localMoves, localMoves.length);
-          const curGame = gameRef.current;
-          const engineLabel = activeEngineLabelRef.current || 'Stockfish';
-          const outcome = onReviewCompletedRef.current?.(curGame, {
-            whiteAccuracy: finalStats.whiteAccuracy,
-            blackAccuracy: finalStats.blackAccuracy,
+        if (outcome?.updated) {
+          const targetAcc =
+            curGame.playerColor === 'w' ? finalStats.whiteAccuracy : finalStats.blackAccuracy;
+          setSyncNotice({
+            kind: 'updated_engine',
+            accuracy: targetAcc,
             engineLabel,
-            preset: targetPreset,
-            reviewedAtIso: new Date().toISOString(),
           });
-
-          if (outcome?.updated) {
-            const targetAcc =
-              curGame.playerColor === 'w' ? finalStats.whiteAccuracy : finalStats.blackAccuracy;
-            setSyncNotice({
-              kind: 'updated_engine',
-              accuracy: targetAcc,
-              engineLabel,
-            });
-          } else if (outcome?.keptChessCom && curGame.playerAccuracy !== null) {
-            setSyncNotice({
-              kind: 'kept_chesscom',
-              officialAccuracy: curGame.playerAccuracy,
-            });
-          }
-        }
-      } catch (err) {
-        if (runNonceRef.current !== myNonce) return;
-        if (err instanceof Error && err.message === 'REVIEW_ABORTED') {
-          setAnalysisAborted(true);
-        } else {
-          setAnalysisError(
-            err instanceof Error ? err.message : 'Gagal menyelesaikan analisis Stockfish.'
-          );
-        }
-      } finally {
-        if (runNonceRef.current === myNonce) {
-          setIsAnalyzing(false);
+        } else if (outcome?.keptChessCom && curGame.playerAccuracy !== null) {
+          setSyncNotice({
+            kind: 'kept_chesscom',
+            officialAccuracy: curGame.playerAccuracy,
+          });
         }
       }
-    },
-    [engineReady]
-  );
+    } catch (err) {
+      if (runNonceRef.current !== myNonce) return;
+      if (err instanceof Error && err.message === 'REVIEW_ABORTED') {
+        setAnalysisAborted(true);
+      } else {
+        setAnalysisError(
+          err instanceof Error ? err.message : 'Gagal menyelesaikan analisis Stockfish.'
+        );
+      }
+    } finally {
+      if (runNonceRef.current === myNonce) {
+        setIsAnalyzing(false);
+      }
+    }
+  }, [engineReady]);
 
   // Hydrate PGN & parse game immediately on mount / game change
   useEffect(() => {
@@ -354,15 +349,15 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     };
   }, [game.id, game.url, scoutedDisplayUsername]);
 
-  // Auto-start progressive Stockfish review once PGN is parsed and engine is ready
+  // Auto-start progressive deep Stockfish review once PGN is parsed and engine is ready
   useEffect(() => {
     if (!loadingPgn && !pgnError && engineReady && parsedRef.current) {
-      void startEngineAnalysis(preset);
+      void startEngineAnalysis();
     }
     return () => {
       abortRef.current?.abort();
     };
-  }, [loadingPgn, pgnError, engineReady, preset, startEngineAnalysis]);
+  }, [loadingPgn, pgnError, engineReady, startEngineAnalysis]);
 
   // Keyboard navigation (Left / Right / Home / End)
   useEffect(() => {
@@ -803,24 +798,15 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
             </div>
           </div>
 
-          {/* Preset selector + Stop / Re-run */}
+          {/* Deep review badge + Stop / Re-run */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl ui-surface-deep border border-slate-800 p-0.5 text-xs">
-              {(['fast', 'deep'] as ReviewDepthPreset[]).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  disabled={loadingPgn || !engineReady}
-                  onClick={() => setPreset(id)}
-                  title={REVIEW_PRESETS[id].description}
-                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors disabled:opacity-45 ${
-                    preset === id ? 'btn-accent' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {id === 'fast' ? 'Cepat (D10)' : 'Mendalam (D14)'}
-                </button>
-              ))}
-            </div>
+            <span
+              title={REVIEW_PRESETS.deep.description}
+              className="px-2.5 py-1.5 rounded-xl ui-surface-deep border border-slate-700 text-xs font-semibold text-accent-light inline-flex items-center gap-1.5"
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              Mendalam (D14)
+            </span>
 
             {isAnalyzing ? (
               <button
@@ -835,7 +821,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               <button
                 type="button"
                 disabled={loadingPgn || !engineReady || moves.length === 0}
-                onClick={() => void startEngineAnalysis(preset)}
+                onClick={() => void startEngineAnalysis()}
                 className="px-3 py-1.5 rounded-xl btn-accent-soft border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
               >
                 <RefreshCw className="w-3.5 h-3.5" />

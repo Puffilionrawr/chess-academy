@@ -342,7 +342,7 @@ assert(
       whiteAccuracy: 83.6,
       blackAccuracy: 69.1,
       engineLabel: 'SF 19 Lite',
-      preset: 'fast' as const,
+      preset: 'deep' as const,
       reviewedAtIso: new Date(accNow).toISOString(),
     },
     'https://www.chess.com/game/live/acc-official': {
@@ -350,7 +350,7 @@ assert(
       whiteAccuracy: 91.0,
       blackAccuracy: 60.0,
       engineLabel: 'SF 19 Lite',
-      preset: 'fast' as const,
+      preset: 'deep' as const,
       reviewedAtIso: new Date(accNow).toISOString(),
     },
   };
