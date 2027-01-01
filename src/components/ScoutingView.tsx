@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Award,
+  Ban,
   BookOpen,
   Calendar,
   Check,
@@ -32,6 +33,7 @@ import {
   TIME_CLASS_LABELS,
   applyOfficialChessComAccuracy,
   buildScoutingMarkdown,
+  classifyChessComAccountStatus,
   fetchChessComScoutingReport,
   loadRecentScoutedUsernames,
   recordLocalGameReviewAccuracy,
@@ -623,6 +625,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     [report]
   );
 
+  const accountStatus = useMemo(
+    () => (report ? classifyChessComAccountStatus(report.profile.status) : null),
+    [report]
+  );
+
   if (report && reviewingGame) {
     return (
       <GameReviewView
@@ -800,6 +807,17 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
               {report.profile.title ? `[${report.profile.title}] ` : ''}
               {report.profile.displayUsername}
             </div>
+            {accountStatus?.isClosedOrBanned && (
+              <div
+                className={`mt-1 inline-block text-xs font-bold px-2 py-0.5 rounded border ${
+                  accountStatus.severity === 'danger'
+                    ? 'text-rose-200 border-rose-500/60 bg-rose-500/10'
+                    : 'text-amber-200 border-amber-500/60 bg-amber-500/10'
+                }`}
+              >
+                {accountStatus.title} ({accountStatus.rawStatus})
+              </div>
+            )}
             <div className="text-xs text-slate-600">
               {report.profile.profileUrl} · Diambil:{' '}
               {new Date(report.fetchedAtIso).toLocaleString('id-ID')}
@@ -862,7 +880,15 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           </div>
 
           {/* 1. PROFILE BANNER CARD */}
-          <div className="ui-surface border rounded-2xl p-5 print-card">
+          <div
+            className={`ui-surface border rounded-2xl p-5 print-card ${
+              accountStatus?.isClosedOrBanned
+                ? accountStatus.severity === 'danger'
+                  ? 'border-rose-500/45'
+                  : 'border-amber-500/45'
+                : ''
+            }`}
+          >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-4">
                 {report.profile.avatar && !avatarFailed ? (
@@ -888,6 +914,23 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     <h2 className="text-xl font-extrabold text-white truncate">
                       {report.profile.displayUsername}
                     </h2>
+                    {accountStatus?.isClosedOrBanned && (
+                      <span
+                        data-account-status-badge={accountStatus.kind}
+                        className={`inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                          accountStatus.severity === 'danger'
+                            ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
+                            : 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                        }`}
+                      >
+                        {accountStatus.severity === 'danger' ? (
+                          <Ban className="w-3 h-3" />
+                        ) : (
+                          <AlertTriangle className="w-3 h-3" />
+                        )}
+                        {accountStatus.badgeLabel}
+                      </span>
+                    )}
                     {report.profile.countryCode && (
                       <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md ui-surface-deep border border-slate-700 text-slate-300">
                         <Globe2 className="w-3 h-3 text-accent" />
@@ -943,6 +986,55 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 </a>
               </div>
             </div>
+
+            {accountStatus?.isClosedOrBanned && (
+              <div
+                data-account-status-banner={accountStatus.kind}
+                role="alert"
+                className={`mt-4 rounded-xl border px-4 py-3 flex items-start gap-3 ${
+                  accountStatus.severity === 'danger'
+                    ? 'bg-rose-500/15 border-rose-500/45 text-rose-100'
+                    : 'bg-amber-500/15 border-amber-500/45 text-amber-100'
+                }`}
+              >
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                    accountStatus.severity === 'danger'
+                      ? 'bg-rose-500/25 text-rose-300'
+                      : 'bg-amber-500/25 text-amber-300'
+                  }`}
+                >
+                  {accountStatus.severity === 'danger' ? (
+                    <ShieldAlert className="w-4 h-4" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`text-xs sm:text-sm font-extrabold ${
+                        accountStatus.severity === 'danger' ? 'text-rose-200' : 'text-amber-200'
+                      }`}
+                    >
+                      {accountStatus.title}
+                    </span>
+                    <code
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                        accountStatus.severity === 'danger'
+                          ? 'bg-rose-950/60 border-rose-500/40 text-rose-300'
+                          : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                      }`}
+                    >
+                      {accountStatus.rawStatus}
+                    </code>
+                  </div>
+                  <p className="text-xs text-slate-200/90 leading-relaxed">
+                    {accountStatus.description}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 2. ALL-TIME RATING CARDS */}

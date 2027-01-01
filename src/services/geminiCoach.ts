@@ -5,7 +5,10 @@ import type {
   ScoutingReport,
   StockfishPhaseScanResult,
 } from '../types/scouting';
-import { TIME_CLASS_LABELS } from './chessComScouting';
+import {
+  TIME_CLASS_LABELS,
+  classifyChessComAccountStatus,
+} from './chessComScouting';
 import { CLASSIFICATION_META, PIECE_NAMES_ID, formatEngineScore } from '../utils/chessHelpers';
 import { recordGeminiUsage } from '../utils/storage';
 
@@ -294,12 +297,17 @@ function buildScoutingFactPrompt(
 - Fase terlemah menurut Stockfish: ${stockfishScan.weakestPhase ?? 'tidak cukup sampel'}`
     : 'HASIL SCAN STOCKFISH WASM: Belum dijalankan (gunakan statistik perilaku dan opening di atas saja).';
 
+  const statusInfo = classifyChessComAccountStatus(profile.status);
+  const statusPromptLine = statusInfo.isClosedOrBanned
+    ? `Status: ${statusInfo.title} (kode API: ${statusInfo.rawStatus}) - sebutkan status penutupan/ban akun ini secara eksplisit di bagian awal laporan.`
+    : `Status: ${statusInfo.badgeLabel} (${statusInfo.rawStatus})`;
+
   return `DATA SCOUTING TERVERIFIKASI CHESS.COM:
 Profil:
 - Username: ${profile.displayUsername}${profile.title ? ` (${profile.title})` : ''}
 - Liga: ${profile.league ?? 'Tidak aktif / tidak tersedia'}
 - Umur akun: ${profile.accountAgeLabel}
-- Negara: ${profile.countryCode ?? '-'} | Status: ${profile.status} | Tactics tertinggi: ${report.tacticsHighest ?? '-'}
+- Negara: ${profile.countryCode ?? '-'} | ${statusPromptLine} | Tactics tertinggi: ${report.tacticsHighest ?? '-'}
 
 Rating Sepanjang Masa:
 ${ratingsLines || '- Belum ada rating tercatat'}

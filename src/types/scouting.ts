@@ -4,6 +4,22 @@ export type GameOutcome = 'win' | 'loss' | 'draw';
 
 export type AccuracySource = 'chesscom' | 'engine';
 
+export type AccountStandingKind =
+  | 'active'
+  | 'closed'
+  | 'banned_fair_play'
+  | 'banned_abuse';
+
+export interface AccountStatusInfo {
+  kind: AccountStandingKind;
+  rawStatus: string;
+  isClosedOrBanned: boolean;
+  badgeLabel: string;
+  title: string;
+  description: string;
+  severity: 'danger' | 'warning' | 'neutral';
+}
+
 export interface LocalGameReviewAccuracy {
   gameKey: string;
   whiteAccuracy: number;

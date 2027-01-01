@@ -1,6 +1,7 @@
 import {
   buildScoutingMarkdown,
   buildScoutingReport,
+  classifyChessComAccountStatus,
   countFullMovesFromPgn,
   formatAccountAge,
   normalizeChessComOpeningName,
@@ -494,6 +495,71 @@ assert(
       pgnParsed.game.outcome === 'win' &&
       pgnParsed.game.moveCount === 4,
     'buildScoutedGameFromPgn extracts players, ratings, outcome, and move count cleanly'
+  );
+}
+
+// 8. Closed / Banned Account Standing Classification, Brief & Markdown Notice
+{
+  const fp = classifyChessComAccountStatus('closed:fair_play_violations');
+  assert(
+    fp.kind === 'banned_fair_play' && fp.isClosedOrBanned && fp.severity === 'danger',
+    'classifyChessComAccountStatus detects closed:fair_play_violations as banned_fair_play (danger)'
+  );
+
+  const abuse = classifyChessComAccountStatus('closed:abuse');
+  assert(
+    abuse.kind === 'banned_abuse' && abuse.isClosedOrBanned && abuse.severity === 'danger',
+    'classifyChessComAccountStatus detects closed:abuse as banned_abuse (danger)'
+  );
+
+  const closedPlain = classifyChessComAccountStatus('closed');
+  assert(
+    closedPlain.kind === 'closed' && closedPlain.isClosedOrBanned && closedPlain.severity === 'warning',
+    'classifyChessComAccountStatus detects plain closed as closed (warning)'
+  );
+
+  const closedCustom = classifyChessComAccountStatus('closed:inactive');
+  assert(
+    closedCustom.kind === 'closed' &&
+      closedCustom.isClosedOrBanned &&
+      closedCustom.title.includes('inactive'),
+    'classifyChessComAccountStatus handles unknown closed:* suffix gracefully'
+  );
+
+  for (const activeStatus of ['basic', 'premium', 'mod', 'staff', undefined]) {
+    const st = classifyChessComAccountStatus(activeStatus);
+    assert(
+      st.kind === 'active' && !st.isClosedOrBanned && st.severity === 'neutral',
+      `classifyChessComAccountStatus treats "${String(activeStatus)}" as active`
+    );
+  }
+
+  const bannedReport = buildScoutingReport({
+    username: 'banned_player',
+    nowMs,
+    rawPlayer: {
+      username: 'banned_player',
+      url: 'https://www.chess.com/member/BannedPlayer',
+      status: 'closed:fair_play_violations',
+      joined: joined2023,
+      followers: 3,
+    },
+    rawStats: {},
+    rawGames: [],
+  });
+
+  assert(
+    bannedReport.deterministicBrief.includes('Pelanggaran Fair Play') &&
+      bannedReport.deterministicBrief.includes('closed:fair_play_violations'),
+    'buildScoutingReport prepends Fair Play ban warning to deterministicBrief'
+  );
+
+  const bannedMd = buildScoutingMarkdown(bannedReport);
+  assert(
+    bannedMd.includes('Akun Dibanned: Pelanggaran Fair Play') &&
+      bannedMd.includes('`closed:fair_play_violations`') &&
+      bannedMd.includes('Keterangan Status:'),
+    'buildScoutingMarkdown embeds explicit Fair Play ban heading, raw status code, and explanation'
   );
 }
 

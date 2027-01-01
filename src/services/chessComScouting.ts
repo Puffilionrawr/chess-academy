@@ -1,4 +1,5 @@
 import type {
+  AccountStatusInfo,
   AccuracySource,
   ChessComTimeClass,
   ColorSplitStat,
@@ -39,6 +40,84 @@ export const TIME_CLASS_LABELS: Record<ChessComTimeClass, string> = {
   bullet: 'Bullet',
   daily: 'Daily',
 };
+
+/**
+ * Classifies Chess.com PubAPI `status` field into actionable account standing info.
+ * Known API values: `basic`, `premium`, `mod`, `staff`, `closed`, `closed:fair_play_violations`,
+ * `closed:abuse`, plus defensive handling for any other `closed:*` suffix.
+ */
+export function classifyChessComAccountStatus(
+  rawStatus: string | null | undefined
+): AccountStatusInfo {
+  const normalized = (rawStatus ?? 'basic').trim().toLowerCase() || 'basic';
+
+  if (
+    normalized === 'closed:fair_play_violations' ||
+    (normalized.startsWith('closed:') && normalized.includes('fair_play'))
+  ) {
+    return {
+      kind: 'banned_fair_play',
+      rawStatus: normalized,
+      isClosedOrBanned: true,
+      badgeLabel: 'Dibanned · Fair Play',
+      title: 'Akun Dibanned: Pelanggaran Fair Play',
+      description:
+        'Akun ini ditutup permanen oleh Chess.com karena melanggar kebijakan Fair Play (misalnya penggunaan bantuan engine, bantuan pihak luar, atau manipulasi rating). Statistik dan akurasi akun ini perlu dibaca dengan hati-hati.',
+      severity: 'danger',
+    };
+  }
+
+  if (
+    normalized === 'closed:abuse' ||
+    (normalized.startsWith('closed:') && normalized.includes('abuse'))
+  ) {
+    return {
+      kind: 'banned_abuse',
+      rawStatus: normalized,
+      isClosedOrBanned: true,
+      badgeLabel: 'Dibanned · Abuse',
+      title: 'Akun Dibanned: Pelanggaran Komunitas / Abuse',
+      description:
+        'Akun ini ditutup oleh Chess.com karena pelanggaran pedoman komunitas atau sportivitas (misalnya perilaku kasar di chat, pelecehan, atau pelanggaran aturan akun).',
+      severity: 'danger',
+    };
+  }
+
+  if (normalized === 'closed' || normalized.startsWith('closed:')) {
+    const suffix = normalized.startsWith('closed:')
+      ? normalized.slice('closed:'.length).replace(/_/g, ' ')
+      : null;
+    return {
+      kind: 'closed',
+      rawStatus: normalized,
+      isClosedOrBanned: true,
+      badgeLabel: 'Akun Ditutup (Closed)',
+      title: suffix
+        ? `Akun Ditutup di Chess.com (${suffix})`
+        : 'Akun Ditutup (Closed) di Chess.com',
+      description:
+        'Akun ini berstatus ditutup (closed) di Chess.com. Penutupan dengan kode ini dapat terjadi karena penutupan sukarela oleh pemilik akun maupun tindakan administratif non-Fair Play.',
+      severity: 'warning',
+    };
+  }
+
+  const activeLabelMap: Record<string, string> = {
+    premium: 'Premium',
+    mod: 'Moderator',
+    staff: 'Staff Chess.com',
+    basic: 'Aktif',
+  };
+
+  return {
+    kind: 'active',
+    rawStatus: normalized,
+    isClosedOrBanned: false,
+    badgeLabel: activeLabelMap[normalized] ?? 'Aktif',
+    title: `Akun Aktif (${activeLabelMap[normalized] ?? normalized})`,
+    description: 'Akun dalam kondisi aktif di Chess.com.',
+    severity: 'neutral',
+  };
+}
 
 const DRAW_RESULTS = new Set([
   'agreed',
@@ -1055,6 +1134,11 @@ function buildDeterministicBrief(
   summary: Scouting30DaySummary,
   weaknesses: WeaknessFinding[]
 ): string {
+  const statusInfo = classifyChessComAccountStatus(profile.status);
+  const standingPrefix = statusInfo.isClosedOrBanned
+    ? `[PERHATIAN: ${statusInfo.title} (${statusInfo.rawStatus}).] `
+    : '';
+
   const activeModes = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[])
     .filter((tc) => Boolean(allTimeStats[tc]))
     .map((tc) => `${TIME_CLASS_LABELS[tc]} ${allTimeStats[tc]!.currentRating}`);
@@ -1063,7 +1147,7 @@ function buildDeterministicBrief(
     activeModes.length > 0 ? activeModes.join(', ') : 'belum memiliki rating resmi';
 
   if (summary.totalGames === 0) {
-    return `${profile.displayUsername} memiliki umur akun ${profile.accountAgeLabel}${
+    return `${standingPrefix}${profile.displayUsername} memiliki umur akun ${profile.accountAgeLabel}${
       profile.league ? ` (Liga ${profile.league})` : ''
     } dengan rating tercatat: ${ratingLine}. Belum ada partai standar yang selesai dalam 30 hari terakhir, sehingga profil kelemahan berbasis performa terkini belum tersedia.`;
   }
@@ -1090,7 +1174,7 @@ function buildDeterministicBrief(
     ? `Celah statistik utama: ${topWeakness.title} (${topWeakness.metricBadge}).`
     : '';
 
-  return `${profile.displayUsername} (${profile.accountAgeLabel}${
+  return `${standingPrefix}${profile.displayUsername} (${profile.accountAgeLabel}${
     profile.league ? `, Liga ${profile.league}` : ''
   }) mencatat ${summary.totalGames} partai standar dalam 30 hari terakhir (${summary.wins}M-${summary.draws}S-${summary.losses}K, winrate ${summary.winRate}%). Rating aktif: ${ratingLine}. ${trendText} ${
     openingText ? `Repertoar utama: ${openingText}.` : ''
@@ -1107,6 +1191,9 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 10000): Promise<
     });
     if (res.status === 404) {
       throw new Error('CHESS_COM_404');
+    }
+    if (res.status === 410) {
+      throw new Error('CHESS_COM_410');
     }
     if (res.status === 429) {
       throw new Error('CHESS_COM_429');
@@ -1500,16 +1587,43 @@ export async function fetchChessComScoutingReport(
     const rawPlayer = await fetchJsonWithTimeout<RawChessComPlayer>(
       `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}`
     );
+    const accountStatus = classifyChessComAccountStatus(rawPlayer.status);
 
     options?.onProgress?.('Mengambil statistik rating sepanjang masa...');
-    const rawStats = await fetchJsonWithTimeout<RawChessComStats>(
-      `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/stats`
-    );
+    let rawStats: RawChessComStats = {};
+    try {
+      rawStats = await fetchJsonWithTimeout<RawChessComStats>(
+        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/stats`
+      );
+    } catch (statsErr) {
+      if (
+        accountStatus.isClosedOrBanned &&
+        statsErr instanceof Error &&
+        (statsErr.message === 'CHESS_COM_404' || statsErr.message === 'CHESS_COM_410')
+      ) {
+        rawStats = {};
+      } else {
+        throw statsErr;
+      }
+    }
 
     options?.onProgress?.('Mengambil daftar arsip pertandingan...');
-    const archivesPayload = await fetchJsonWithTimeout<{ archives?: string[] }>(
-      `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/games/archives`
-    );
+    let archivesPayload: { archives?: string[] } = { archives: [] };
+    try {
+      archivesPayload = await fetchJsonWithTimeout<{ archives?: string[] }>(
+        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/games/archives`
+      );
+    } catch (archErr) {
+      if (
+        accountStatus.isClosedOrBanned &&
+        archErr instanceof Error &&
+        (archErr.message === 'CHESS_COM_404' || archErr.message === 'CHESS_COM_410')
+      ) {
+        archivesPayload = { archives: [] };
+      } else {
+        throw archErr;
+      }
+    }
 
     const relevantUrls = selectRelevantArchiveUrls(archivesPayload.archives ?? []);
     const allRawGames: RawChessComGame[] = [];
@@ -1520,14 +1634,25 @@ export async function fetchChessComScoutingReport(
       options?.onProgress?.(
         `Mengambil arsip game 30 hari terakhir (${i + 1}/${relevantUrls.length})...`
       );
-      const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
-        archiveUrl,
-        15000
-      );
-      if (Array.isArray(monthPayload.games)) {
-        for (const item of monthPayload.games) {
-          allRawGames.push({ ...item, _archiveUrl: archiveUrl });
+      try {
+        const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
+          archiveUrl,
+          15000
+        );
+        if (Array.isArray(monthPayload.games)) {
+          for (const item of monthPayload.games) {
+            allRawGames.push({ ...item, _archiveUrl: archiveUrl });
+          }
         }
+      } catch (monthErr) {
+        if (
+          accountStatus.isClosedOrBanned &&
+          monthErr instanceof Error &&
+          (monthErr.message === 'CHESS_COM_404' || monthErr.message === 'CHESS_COM_410')
+        ) {
+          continue;
+        }
+        throw monthErr;
       }
     }
 
@@ -1554,6 +1679,11 @@ export async function fetchChessComScoutingReport(
       if (err.message === 'CHESS_COM_404') {
         throw new Error(
           `Akun Chess.com "${username}" tidak ditemukan. Pastikan ejaan username atau tautan profil sudah benar.`
+        );
+      }
+      if (err.message === 'CHESS_COM_410') {
+        throw new Error(
+          `Akun Chess.com "${username}" sudah ditutup atau dihapus permanen oleh Chess.com (HTTP 410).`
         );
       }
       if (err.message === 'CHESS_COM_429') {
@@ -1807,8 +1937,18 @@ export function buildScoutingMarkdown(
   lines.push(
     `- **Umur Akun:** ${profile.accountAgeLabel} (Bergabung ${formatDateId(profile.joinedUnix)})`
   );
+  const statusInfo = classifyChessComAccountStatus(profile.status);
   if (profile.countryCode) lines.push(`- **Negara:** ${profile.countryCode}`);
-  lines.push(`- **Status:** ${profile.status} | **Pengikut:** ${profile.followers}`);
+  if (statusInfo.isClosedOrBanned) {
+    lines.push(
+      `- **Status Akun:** ⚠️ **${statusInfo.title}** (\`${statusInfo.rawStatus}\`) | **Pengikut:** ${profile.followers}`
+    );
+    lines.push(`- **Keterangan Status:** ${statusInfo.description}`);
+  } else {
+    lines.push(
+      `- **Status Akun:** ${statusInfo.badgeLabel} (\`${statusInfo.rawStatus}\`) | **Pengikut:** ${profile.followers}`
+    );
+  }
   lines.push(`- **Tanggal Scouting:** ${generatedDate} (Karsa Catur)`);
   lines.push('');
 
