@@ -21,6 +21,7 @@ import {
   Undo2,
   Upload,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -68,6 +69,7 @@ interface OpeningExplorerViewProps {
   boardTheme: BoardTheme;
   engineReady: boolean;
   onPracticePosition: (fen: string, sanMoves: string[], orientation: PieceColor) => void;
+  onOpenCustomBoard?: () => void;
 }
 
 const DEFAULT_START_FEN = new Chess().fen();
@@ -87,6 +89,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   boardTheme,
   engineReady,
   onPracticePosition,
+  onOpenCustomBoard,
 }) => {
   const [rootFen, setRootFen] = useState<string>(DEFAULT_START_FEN);
   const [moves, setMoves] = useState<MoveRecord[]>([]);
@@ -651,6 +654,17 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             <Upload className="w-3.5 h-3.5" />
             Muat FEN
           </button>
+
+          {onOpenCustomBoard && (
+            <button
+              type="button"
+              onClick={onOpenCustomBoard}
+              className="px-3 py-2 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-accent-light inline-flex items-center gap-1.5"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              Susun Papan
+            </button>
+          )}
         </div>
       </div>
 

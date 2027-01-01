@@ -179,6 +179,8 @@ export interface AppSettings {
 export interface SavedGameSummary {
   id: string;
   dateIso: string;
+  /** Optional custom starting FEN when the game started from Custom Board / Explorer FEN */
+  startFen?: string;
   playerColor: PieceColor;
   difficultyName: string;
   difficultyElo: number;

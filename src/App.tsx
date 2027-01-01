@@ -24,6 +24,7 @@ import {
   Settings,
   Swords,
   Undo2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { ACADEMY_LESSONS } from './data/curriculum';
@@ -84,6 +85,9 @@ import { EvalBar } from './components/EvalBar';
 const AcademyView = lazy(() =>
   import('./components/AcademyView').then((m) => ({ default: m.AcademyView }))
 );
+const CustomBoardView = lazy(() =>
+  import('./components/CustomBoardView').then((m) => ({ default: m.CustomBoardView }))
+);
 const OpeningExplorerView = lazy(() =>
   import('./components/OpeningExplorerView').then((m) => ({ default: m.OpeningExplorerView }))
 );
@@ -108,7 +112,7 @@ function TabLoadingFallback({ label }: { label: string }) {
 
 const START_FEN = new Chess().fen();
 
-type NavTab = 'play' | 'academy' | 'explorer' | 'scouting' | 'history';
+type NavTab = 'play' | 'custom' | 'academy' | 'explorer' | 'scouting' | 'history';
 
 interface PendingConfirm {
   title: string;
@@ -138,6 +142,7 @@ export function App() {
   const [boardOrientation, setBoardOrientation] = useState<PieceColor>('w');
 
   // Game state
+  const [gameStartFen, setGameStartFen] = useState<string>(START_FEN);
   const [moves, setMoves] = useState<MoveRecord[]>([]);
   const [viewPly, setViewPly] = useState<number>(0);
   const [focusedMovePly, setFocusedMovePly] = useState<number | null>(null);
@@ -166,6 +171,7 @@ export function App() {
 
   // Refs to prevent stale async callbacks
   const sessionNonceRef = useRef<number>(1);
+  const gameStartFenRef = useRef<string>(START_FEN);
   const preMoveAnalysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
   const movesRef = useRef<MoveRecord[]>([]);
   const settingsRef = useRef<AppSettings>(settings);
@@ -179,6 +185,10 @@ export function App() {
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
+
+  useEffect(() => {
+    gameStartFenRef.current = gameStartFen;
+  }, [gameStartFen]);
 
   useEffect(() => {
     queuedPremoveRef.current = queuedPremove;
@@ -223,7 +233,7 @@ export function App() {
         const targetFen =
           movesRef.current.length > 0
             ? movesRef.current[movesRef.current.length - 1].fenAfter
-            : START_FEN;
+            : gameStartFenRef.current;
 
         setIsAnalyzing(true);
         try {
@@ -276,8 +286,8 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab]);
 
-  const currentLiveFen = moves.length > 0 ? moves[moves.length - 1].fenAfter : START_FEN;
-  const displayedFen = viewPly === 0 ? START_FEN : moves[viewPly - 1]?.fenAfter ?? currentLiveFen;
+  const currentLiveFen = moves.length > 0 ? moves[moves.length - 1].fenAfter : gameStartFen;
+  const displayedFen = viewPly === 0 ? gameStartFen : moves[viewPly - 1]?.fenAfter ?? currentLiveFen;
   const isViewingLatest = viewPly === moves.length;
   const displayedFenRef = useRef<string>(START_FEN);
 
@@ -301,9 +311,9 @@ export function App() {
 
   // Full official FIDE status across complete game FEN history (#2)
   const liveFideStatus = useMemo(() => {
-    const fens = [START_FEN, ...moves.map((m) => m.fenAfter)];
+    const fens = [gameStartFen, ...moves.map((m) => m.fenAfter)];
     return evaluateFideStatus(fens);
-  }, [moves]);
+  }, [gameStartFen, moves]);
 
   const sanHistoryUpToView = useMemo(
     () => moves.slice(0, viewPly).map((m) => m.san),
@@ -311,8 +321,8 @@ export function App() {
   );
 
   const detectedOpening = useMemo(
-    () => detectOpening(sanHistoryUpToView, displayedFen),
-    [sanHistoryUpToView, displayedFen]
+    () => (gameStartFen === START_FEN ? detectOpening(sanHistoryUpToView, displayedFen) : null),
+    [gameStartFen, sanHistoryUpToView, displayedFen]
   );
 
   const selectedCoachMove = useMemo(() => {
@@ -331,11 +341,16 @@ export function App() {
     if (showHintArrow && liveAnalysis?.fen === displayedFen) {
       return liveAnalysis.score;
     }
-    if (viewPly === 0) return { cp: 20, mate: null };
+    if (viewPly === 0) {
+      if (gameStartFen !== START_FEN && liveAnalysis?.fen === displayedFen) {
+        return liveAnalysis.score;
+      }
+      return { cp: 20, mate: null };
+    }
     const m = moves[viewPly - 1];
     if (m) return m.evalAfter;
     return liveAnalysis?.score ?? { cp: 0, mate: null };
-  }, [showHintArrow, liveAnalysis, displayedFen, viewPly, moves]);
+  }, [showHintArrow, liveAnalysis, displayedFen, viewPly, gameStartFen, moves]);
 
   const playerStats = useMemo(() => {
     const counts = emptyClassificationCounts();
@@ -368,16 +383,22 @@ export function App() {
         counts[m.classification] = (counts[m.classification] ?? 0) + 1;
         losses.push(m.winProbLoss);
       }
-      const op = detectOpening(finalMoves.map((m) => m.san));
+      const isCustomStart = gameStartFenRef.current !== START_FEN;
+      const op = !isCustomStart ? detectOpening(finalMoves.map((m) => m.san)) : null;
       const summary: SavedGameSummary = {
         id: currentGameIdRef.current,
         dateIso: new Date().toISOString(),
+        startFen: isCustomStart ? gameStartFenRef.current : undefined,
         playerColor: pColor,
         difficultyName: diff.name,
         difficultyElo: diff.elo,
         result,
         resultReason: reason,
-        openingName: op ? `${op.entry.indonesianName} (${op.entry.eco})` : 'Permainan Bebas',
+        openingName: isCustomStart
+          ? 'Posisi Kustom'
+          : op
+          ? `${op.entry.indonesianName} (${op.entry.eco})`
+          : 'Permainan Bebas',
         playerAccuracy: computeAverageAccuracy(losses),
         totalMoves: Math.ceil(finalMoves.length / 2),
         counts,
@@ -532,7 +553,7 @@ export function App() {
         setIsBotThinking(false);
 
         // Official FIDE termination check across complete FEN history (#2)
-        const allFens = [START_FEN, ...updatedWithBot.map((m) => m.fenAfter)];
+        const allFens = [gameStartFenRef.current, ...updatedWithBot.map((m) => m.fenAfter)];
         const fide = evaluateFideStatus(allFens);
         if (fide.isAutomaticOver) {
           setQueuedPremove(null);
@@ -613,6 +634,8 @@ export function App() {
       const nonce = sessionNonceRef.current;
       currentGameIdRef.current = `game-${Date.now()}`;
 
+      gameStartFenRef.current = START_FEN;
+      setGameStartFen(START_FEN);
       setPlayerColor(nextColor);
       setDifficulty(nextDiff);
       setBoardOrientation(nextColor);
@@ -641,11 +664,82 @@ export function App() {
     [playerColor, difficulty, playBotTurn, preAnalyzePosition]
   );
 
-  const handlePracticeFromExplorer = useCallback(
-    async (_targetFen: string, sanMoves: string[], preferredOrientation: PieceColor) => {
+  const handlePracticeCustomFen = useCallback(
+    async (customFen: string, chosenPlayerColor: PieceColor, label?: string) => {
       sessionNonceRef.current += 1;
       const nonce = sessionNonceRef.current;
       currentGameIdRef.current = `game-${Date.now()}`;
+
+      let chess: Chess;
+      try {
+        chess = new Chess(customFen);
+      } catch {
+        return;
+      }
+      const canonicalFen = chess.fen();
+
+      gameStartFenRef.current = canonicalFen;
+      setGameStartFen(canonicalFen);
+      setPlayerColor(chosenPlayerColor);
+      setBoardOrientation(chosenPlayerColor);
+      movesRef.current = [];
+      setMoves([]);
+      setViewPly(0);
+      setFocusedMovePly(null);
+      setQueuedPremove(null);
+      setGameOverState(null);
+      setIsReviewMode(false);
+      setReviewMetaLabel(label ?? 'Permainan Posisi Kustom (Board Editor)');
+      setShowHintArrow(false);
+      setChatMessages([]);
+      setIsBotThinking(false);
+      preMoveAnalysisCacheRef.current.clear();
+      setActiveTab('play');
+
+      await stockfishService.newGame();
+      if (sessionNonceRef.current !== nonce) return;
+
+      const fide = evaluateFideStatus([canonicalFen]);
+      if (fide.isAutomaticOver) {
+        const result: SavedGameSummary['result'] =
+          fide.outcome === 'checkmate'
+            ? fide.winner === chosenPlayerColor
+              ? 'win'
+              : 'loss'
+            : 'draw';
+        setGameOverState({
+          result,
+          reason: fide.articleRef ? `${fide.reason} (${fide.articleRef})` : fide.reason,
+        });
+        setIsReviewMode(true);
+        return;
+      }
+
+      if (chess.turn() !== chosenPlayerColor) {
+        void playBotTurn(canonicalFen, [], difficulty, chosenPlayerColor, nonce);
+      } else {
+        void preAnalyzePosition(canonicalFen, nonce);
+      }
+    },
+    [difficulty, playBotTurn, preAnalyzePosition]
+  );
+
+  const handlePracticeFromExplorer = useCallback(
+    async (targetFen: string, sanMoves: string[], preferredOrientation: PieceColor) => {
+      if (sanMoves.length === 0 && targetFen && targetFen !== START_FEN) {
+        await handlePracticeCustomFen(
+          targetFen,
+          preferredOrientation,
+          'Latihan Posisi Kustom (FEN Explorer)'
+        );
+        return;
+      }
+
+      sessionNonceRef.current += 1;
+      const nonce = sessionNonceRef.current;
+      currentGameIdRef.current = `game-${Date.now()}`;
+      gameStartFenRef.current = START_FEN;
+      setGameStartFen(START_FEN);
 
       const chess = new Chess();
       const seededMoves: MoveRecord[] = [];
@@ -749,7 +843,7 @@ export function App() {
         void preAnalyzePosition(finalFen, nonce);
       }
     },
-    [difficulty, playBotTurn, preAnalyzePosition]
+    [difficulty, playBotTurn, preAnalyzePosition, handlePracticeCustomFen]
   );
 
   const handlePlayerMove = useCallback(
@@ -760,7 +854,9 @@ export function App() {
 
       const currentSnapshot = movesRef.current;
       const fenBefore =
-        currentSnapshot.length > 0 ? currentSnapshot[currentSnapshot.length - 1].fenAfter : START_FEN;
+        currentSnapshot.length > 0
+          ? currentSnapshot[currentSnapshot.length - 1].fenAfter
+          : gameStartFenRef.current;
       const chess = new Chess(fenBefore);
       if (chess.turn() !== playerColor) return false;
 
@@ -821,7 +917,10 @@ export function App() {
         continuationSan: [],
         winProbLoss: 0,
         cpLoss: 0,
-        classification: isMoveInOpeningBook(sanHistory, fenAfter) ? 'book' : 'good',
+        classification:
+          gameStartFenRef.current === START_FEN && isMoveInOpeningBook(sanHistory, fenAfter)
+            ? 'book'
+            : 'good',
         facts: provisionalFacts,
         deterministicCoach: 'Stockfish sedang menghitung akurasi langkah ini...',
       };
@@ -833,7 +932,7 @@ export function App() {
       setFocusedMovePly(playerPly);
 
       // Official FIDE termination check across complete FEN history (#2)
-      const allFensAfterPlayer = [START_FEN, ...nextSnapshot.map((m) => m.fenAfter)];
+      const allFensAfterPlayer = [gameStartFenRef.current, ...nextSnapshot.map((m) => m.fenAfter)];
       const fideAfterPlayer = evaluateFideStatus(allFensAfterPlayer);
 
       (async () => {
@@ -907,7 +1006,8 @@ export function App() {
                 )
               : 0;
 
-          const inBook = isMoveInOpeningBook(sanHistory, fenAfter);
+          const inBook =
+            gameStartFenRef.current === START_FEN && isMoveInOpeningBook(sanHistory, fenAfter);
           const facts = extractTacticalFacts({
             fenBefore,
             fenAfter,
@@ -1075,7 +1175,8 @@ export function App() {
     setFocusedMovePly(nextMoves.length > 0 ? nextMoves[nextMoves.length - 1].ply : null);
     setGameOverState(null);
 
-    const nextFen = nextMoves.length > 0 ? nextMoves[nextMoves.length - 1].fenAfter : START_FEN;
+    const nextFen =
+      nextMoves.length > 0 ? nextMoves[nextMoves.length - 1].fenAfter : gameStartFenRef.current;
     void preAnalyzePosition(nextFen, nonce);
   };
 
@@ -1126,6 +1227,21 @@ export function App() {
     void handlePracticeFromExplorer(fen, sanMoves, orient);
   };
 
+  const requestPracticeCustomFen = (fen: string, chosenColor: PieceColor) => {
+    if (hasActiveUnfinishedGame) {
+      setPendingConfirm({
+        title: 'Ganti Partai Aktif dengan Posisi Kustom?',
+        message:
+          'Kamu masih memiliki partai yang belum selesai di tab Bermain. Memulai permainan dari posisi Papan Kustom akan menggantikan partai tersebut.',
+        confirmLabel: 'Ya, Mulai dari Posisi Kustom',
+        tone: 'warning',
+        action: () => void handlePracticeCustomFen(fen, chosenColor),
+      });
+      return;
+    }
+    void handlePracticeCustomFen(fen, chosenColor);
+  };
+
   const handleEndAndReview = () => {
     if (moves.length === 0) return;
     sessionNonceRef.current += 1;
@@ -1143,6 +1259,9 @@ export function App() {
   const handleOpenSavedReview = (game: SavedGameSummary) => {
     sessionNonceRef.current += 1;
     currentGameIdRef.current = game.id;
+    const savedStart = game.startFen ?? START_FEN;
+    gameStartFenRef.current = savedStart;
+    setGameStartFen(savedStart);
     movesRef.current = game.moves;
     setMoves(game.moves);
     setPlayerColor(game.playerColor);
@@ -1412,12 +1531,17 @@ export function App() {
 
   const moveRows = useMemo(() => {
     const rows: { moveNumber: number; white?: MoveRecord; black?: MoveRecord }[] = [];
-    for (let i = 0; i < moves.length; i += 2) {
-      rows.push({
-        moveNumber: Math.floor(i / 2) + 1,
-        white: moves[i],
-        black: moves[i + 1],
-      });
+    for (const m of moves) {
+      if (m.color === 'w') {
+        rows.push({ moveNumber: rows.length + 1, white: m });
+      } else {
+        const last = rows[rows.length - 1];
+        if (last && !last.black) {
+          last.black = m;
+        } else {
+          rows.push({ moveNumber: rows.length + 1, black: m });
+        }
+      }
     }
     return rows;
   }, [moves]);
@@ -1431,7 +1555,8 @@ export function App() {
     setViewPly(ply);
     setFocusedMovePly(ply > 0 ? ply : null);
     setShowHintArrow(false);
-    const fen = ply === 0 ? START_FEN : movesRef.current[ply - 1]?.fenAfter ?? START_FEN;
+    const rootFen = gameStartFenRef.current;
+    const fen = ply === 0 ? rootFen : movesRef.current[ply - 1]?.fenAfter ?? rootFen;
     const cached = preMoveAnalysisCacheRef.current.get(fen);
     if (cached) {
       setLiveAnalysis(cached);
@@ -1441,7 +1566,8 @@ export function App() {
   const jumpToMovePly = useCallback(
     (ply: number) => {
       previewPlyOnly(ply);
-      const fen = ply === 0 ? START_FEN : movesRef.current[ply - 1]?.fenAfter ?? START_FEN;
+      const rootFen = gameStartFenRef.current;
+      const fen = ply === 0 ? rootFen : movesRef.current[ply - 1]?.fenAfter ?? rootFen;
       const cached = preMoveAnalysisCacheRef.current.get(fen);
       if (!cached && engineStatus === 'ready') {
         void preAnalyzePosition(fen, sessionNonceRef.current);
@@ -1534,7 +1660,7 @@ export function App() {
             </button>
           </div>
 
-          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-5 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
+          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-3 sm:grid-cols-6 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('play')}
@@ -1544,6 +1670,16 @@ export function App() {
             >
               <Swords className="w-4 h-4 shrink-0" />
               <span>Bermain</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('custom')}
+              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'custom' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Wrench className="w-4 h-4 shrink-0" />
+              <span>Kustom</span>
             </button>
             <button
               type="button"
@@ -2197,7 +2333,22 @@ export function App() {
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 2: AKADEMI TEORI & LATIHAN INTERAKTIF                             */}
+        {/* TAB 2: PAPAN KUSTOM (BOARD EDITOR + LANGKAH TERBAIK ENGINE)           */}
+        {/* ===================================================================== */}
+        {activeTab === 'custom' && (
+          <Suspense fallback={<TabLoadingFallback label="Papan Kustom" />}>
+            <CustomBoardView
+              boardTheme={settings.boardTheme}
+              engineReady={engineStatus === 'ready'}
+              onPlayAgainstStockfish={(fen, chosenColor) =>
+                requestPracticeCustomFen(fen, chosenColor)
+              }
+            />
+          </Suspense>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 3: AKADEMI TEORI & LATIHAN INTERAKTIF                             */}
         {/* ===================================================================== */}
         {activeTab === 'academy' && (
           <Suspense fallback={<TabLoadingFallback label="Akademi Catur" />}>
@@ -2222,6 +2373,7 @@ export function App() {
               onPracticePosition={(fen, sanMoves, orient) =>
                 requestPracticeFromExplorer(fen, sanMoves, orient)
               }
+              onOpenCustomBoard={() => setActiveTab('custom')}
             />
           </Suspense>
         )}

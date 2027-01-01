@@ -32,7 +32,11 @@ Aplikasi web latihan catur mandiri (tanpa multiplayer) untuk belajar catur terst
    - Deteksi kelemahan deterministik (opening rentan, manajemen waktu, ketimpangan warna, panjang partai, streak/tilt, gap rating) plus **Scan Blunder Stockfish WASM** opsional pada sampel kekalahan terbaru.
    - Ringkasan & strategi persiapan disusun oleh **Gemini API** (dengan fallback deterministik saat offline/tanpa API key) serta mendukung ekspor laporan ke **Markdown (`.md`)** dan **PDF** (`@media print`).
 
-6. **Akademi Interaktif (33 Modul / 66 Latihan)** & **Tema UI Dinamis**
+6. **Papan Kustom / Board Editor (`src/components/CustomBoardView.tsx`, `src/utils/boardEditor.ts`)**
+   - Letakkan, geser, atau hapus buah catur di petak mana pun (klik maupun drag & drop), atur giliran jalan, hak rokade, en passant, preset cepat, atau muat/salin FEN dua arah.
+   - Validator legalitas ketat (jumlah Raja, Raja bersebelahan, pion baris 1/8, dan cek Raja lawan tidak sedang skak sebelum giliran) melindungi Stockfish WASM dari FEN ilegal, lalu menampilkan **EvalBar**, **panah hijau/biru**, dan **Top 3 Langkah Terbaik Stockfish** (Depth 14–18), mode **Uji Langkah** langsung, serta tombol **Lawan Stockfish dari Posisi Ini** ke tab Bermain.
+
+7. **Akademi Interaktif (33 Modul / 66 Latihan)** & **Tema UI Dinamis**
    - 33 modul terkurasi lintas Pembukaan (16 — mencakup seluruh keluarga utama 1.e4, 1.d4, sayap 1.c4/1.Nf3, hipermodern, hingga Senjata Kejutan & Gambit), Taktik (6), Strategi Middlegame (6), dan Endgame (5) dengan 66 latihan praktik terverifikasi (`chess.js`), serta 3 tema papan yang menyelaraskan seluruh warna UI (*Turnamen Hijau*, *Kayu Klasik*, *Modern Biru*) dan panah kalkulasi klik-kanan.
 
 ## Menjalankan & Memverifikasi Secara Lokal
@@ -44,5 +48,6 @@ npm run verify:curriculum
 npm run verify:fide
 npm run verify:classifier
 npm run verify:scouting
+npm run verify:editor
 npm run build
 ```
