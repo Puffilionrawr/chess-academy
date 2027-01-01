@@ -32,6 +32,8 @@ interface AcademyViewProps {
   onOpenExplorer?: () => void;
 }
 
+const CATEGORY_ORDER: LessonCategory[] = ['opening', 'tactics', 'strategy', 'endgame'];
+
 const CATEGORY_META: Record<
   LessonCategory,
   { label: string; icon: React.ReactNode; badgeClass: string; description: string }
@@ -314,7 +316,9 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
         {/* Lesson header + Mode Switcher */}
         <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-white">{activeLesson.title}</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-white">
+              {activeLesson.order}. {activeLesson.title}
+            </h2>
             <p className="text-sm text-slate-400 mt-1">{activeLesson.subtitle}</p>
           </div>
 
@@ -702,10 +706,8 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
   // =========================================================================
   // CURRICULUM CATALOG VIEW
   // =========================================================================
-  const filteredLessons =
-    selectedCategory === 'all'
-      ? ACADEMY_LESSONS
-      : ACADEMY_LESSONS.filter((l) => l.category === selectedCategory);
+  const visibleCategories: LessonCategory[] =
+    selectedCategory === 'all' ? CATEGORY_ORDER : [selectedCategory];
 
   const solvedDrillsPct =
     totalDrillsCount > 0 ? Math.round((progress.solvedDrillIds.length / totalDrillsCount) * 100) : 0;
@@ -769,7 +771,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
         >
           Semua Modul ({ACADEMY_LESSONS.length})
         </button>
-        {(Object.keys(CATEGORY_META) as LessonCategory[]).map((cat) => {
+        {CATEGORY_ORDER.map((cat) => {
           const meta = CATEGORY_META[cat];
           const count = ACADEMY_LESSONS.filter((l) => l.category === cat).length;
           return (
@@ -790,57 +792,101 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
         })}
       </div>
 
-      {/* Lesson Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {filteredLessons.map((lesson) => {
-          const catMeta = CATEGORY_META[lesson.category];
-          const solvedCount = lesson.drills.filter((d) => progress.solvedDrillIds.includes(d.id)).length;
-          const isCompleted =
-            progress.completedLessonIds.includes(lesson.id) || solvedCount === lesson.drills.length;
+      {/* Structured Curriculum Sections */}
+      <div className="space-y-8">
+        {visibleCategories.map((cat) => {
+          const catMeta = CATEGORY_META[cat];
+          const sectionLessons = ACADEMY_LESSONS.filter((l) => l.category === cat);
+          if (sectionLessons.length === 0) return null;
+
+          const firstOrder = sectionLessons[0].order;
+          const lastOrder = sectionLessons[sectionLessons.length - 1].order;
+          const rangeLabel =
+            firstOrder === lastOrder ? `Modul ${firstOrder}` : `Modul ${firstOrder}–${lastOrder}`;
+          const completedInSection = sectionLessons.filter((lesson) => {
+            const solvedCount = lesson.drills.filter((d) => progress.solvedDrillIds.includes(d.id)).length;
+            return progress.completedLessonIds.includes(lesson.id) || solvedCount === lesson.drills.length;
+          }).length;
 
           return (
-            <button
-              key={lesson.id}
-              type="button"
-              onClick={() => openLesson(lesson)}
-              className="text-left group bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl p-5 transition-all flex flex-col justify-between gap-4"
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${catMeta.badgeClass}`}>
+            <section key={cat} data-academy-section={cat} className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+                <div className="flex items-start gap-3">
+                  <span
+                    className={`mt-0.5 inline-flex items-center justify-center w-9 h-9 rounded-xl border shrink-0 ${catMeta.badgeClass}`}
+                  >
                     {catMeta.icon}
-                    {catMeta.label}
                   </span>
-                  <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${LEVEL_COLORS[lesson.level]}`}>
-                    {lesson.level}
-                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base sm:text-lg font-bold text-white">{catMeta.label}</h3>
+                      <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md ui-surface-deep border border-slate-700 text-slate-300">
+                        {rangeLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">{catMeta.description}</p>
+                  </div>
                 </div>
 
-                <div>
-                  <h3 className="text-base font-bold text-white group-hover:text-emerald-300 transition-colors">
-                    {lesson.order}. {lesson.title}
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">{lesson.subtitle}</p>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
-                <span className="text-slate-400 font-mono">
-                  {solvedCount}/{lesson.drills.length} latihan • ~{lesson.estimatedMinutes} mnt
+                <span className="text-xs font-mono text-slate-400">
+                  {completedInSection}/{sectionLessons.length} tuntas
                 </span>
-                {isCompleted ? (
-                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
-                    <CheckCircle2 className="w-4 h-4" />
-                    Tuntas
-                  </span>
-                ) : (
-                  <span className="font-semibold text-emerald-400 group-hover:translate-x-0.5 transition-transform inline-flex items-center gap-0.5">
-                    Mulai
-                    <ChevronRight className="w-4 h-4" />
-                  </span>
-                )}
               </div>
-            </button>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {sectionLessons.map((lesson) => {
+                  const solvedCount = lesson.drills.filter((d) => progress.solvedDrillIds.includes(d.id)).length;
+                  const isCompleted =
+                    progress.completedLessonIds.includes(lesson.id) || solvedCount === lesson.drills.length;
+
+                  return (
+                    <button
+                      key={lesson.id}
+                      type="button"
+                      data-lesson-order={lesson.order}
+                      onClick={() => openLesson(lesson)}
+                      className="text-left group bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl p-5 transition-all flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${catMeta.badgeClass}`}>
+                            {catMeta.icon}
+                            {catMeta.label}
+                          </span>
+                          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${LEVEL_COLORS[lesson.level]}`}>
+                            {lesson.level}
+                          </span>
+                        </div>
+
+                        <div>
+                          <h4 className="text-base font-bold text-white group-hover:text-emerald-300 transition-colors">
+                            {lesson.order}. {lesson.title}
+                          </h4>
+                          <p className="text-xs text-slate-400 mt-1 leading-relaxed">{lesson.subtitle}</p>
+                        </div>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
+                        <span className="text-slate-400 font-mono">
+                          {solvedCount}/{lesson.drills.length} latihan • ~{lesson.estimatedMinutes} mnt
+                        </span>
+                        {isCompleted ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
+                            <CheckCircle2 className="w-4 h-4" />
+                            Tuntas
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-emerald-400 group-hover:translate-x-0.5 transition-transform inline-flex items-center gap-0.5">
+                            Mulai
+                            <ChevronRight className="w-4 h-4" />
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
           );
         })}
       </div>

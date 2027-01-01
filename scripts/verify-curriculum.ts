@@ -107,6 +107,45 @@ if (ACADEMY_LESSONS.length < 33 || openingLessonCount < 16) {
   console.log(`[ACADEMY COUNT PASS] ${ACADEMY_LESSONS.length} total lessons (${openingLessonCount} Opening modules).`);
 }
 
+// Verify contiguous sequential numbering (1..N), canonical category grouping, and non-decreasing level within each category
+const CANONICAL_CATEGORIES = ['opening', 'tactics', 'strategy', 'endgame'] as const;
+const LEVEL_RANK: Record<string, number> = { Dasar: 0, Menengah: 1, Lanjutan: 2, Mahir: 3 };
+let prevCatIdx = -1;
+let prevLevelRank = -1;
+for (let idx = 0; idx < ACADEMY_LESSONS.length; idx++) {
+  const lesson = ACADEMY_LESSONS[idx];
+  const expectedOrder = idx + 1;
+  if (lesson.order !== expectedOrder) {
+    console.error(`[ORDER FAIL] ${lesson.id}: expected order=${expectedOrder}, got ${lesson.order}`);
+    errors++;
+  }
+  const catIdx = CANONICAL_CATEGORIES.indexOf(lesson.category);
+  if (catIdx === -1) {
+    console.error(`[CATEGORY FAIL] ${lesson.id}: unknown category "${lesson.category}"`);
+    errors++;
+  } else if (catIdx < prevCatIdx) {
+    console.error(
+      `[CATEGORY ORDER FAIL] ${lesson.id} (order ${lesson.order}, "${lesson.category}") appears after "${CANONICAL_CATEGORIES[prevCatIdx]}"`
+    );
+    errors++;
+  } else {
+    if (catIdx > prevCatIdx) {
+      prevCatIdx = catIdx;
+      prevLevelRank = -1;
+    }
+    const lvlRank = LEVEL_RANK[lesson.level] ?? -1;
+    if (lvlRank < prevLevelRank) {
+      console.error(
+        `[LEVEL ORDER FAIL] ${lesson.id} (order ${lesson.order}, ${lesson.category}) has level "${lesson.level}" after a higher level`
+      );
+      errors++;
+    } else {
+      prevLevelRank = lvlRank;
+    }
+  }
+}
+console.log('[ACADEMY ORDER PASS] Sequential numbering (1..N), contiguous category blocks, and level progression verified.');
+
 console.log('\n=== Verifying Academy Lessons & Drills ===');
 for (const lesson of ACADEMY_LESSONS) {
   // Verify demo
