@@ -102,6 +102,8 @@ export interface MoveRecord {
   aiCoach?: string;
   aiLoading?: boolean;
   aiError?: string;
+  /** True while Stockfish is still evaluating this freshly played move (excluded from accuracy until finalized) */
+  provisional?: boolean;
 }
 
 export interface BoardArrow {

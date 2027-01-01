@@ -16,6 +16,7 @@ import {
   GraduationCap,
   History,
   Lightbulb,
+  Link2,
   Loader2,
   Radar,
   RefreshCw,
@@ -90,6 +91,9 @@ const AcademyView = lazy(() =>
 const CustomBoardView = lazy(() =>
   import('./components/CustomBoardView').then((m) => ({ default: m.CustomBoardView }))
 );
+const LinkGameReviewView = lazy(() =>
+  import('./components/LinkGameReviewView').then((m) => ({ default: m.LinkGameReviewView }))
+);
 const OpeningExplorerView = lazy(() =>
   import('./components/OpeningExplorerView').then((m) => ({ default: m.OpeningExplorerView }))
 );
@@ -114,7 +118,7 @@ function TabLoadingFallback({ label }: { label: string }) {
 
 const START_FEN = new Chess().fen();
 
-type NavTab = 'play' | 'custom' | 'academy' | 'explorer' | 'scouting' | 'history';
+type NavTab = 'play' | 'review' | 'custom' | 'academy' | 'explorer' | 'scouting' | 'history';
 
 interface PendingConfirm {
   title: string;
@@ -187,6 +191,19 @@ export function App() {
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
+
+  /**
+   * Race-safe moves updater that preserves concurrent updates (e.g. player Stockfish analysis,
+   * bot replies, and Gemini explanations) without ever clobbering finalized records with stale snapshots.
+   */
+  const updateMovesSafe = useCallback((updater: (prev: MoveRecord[]) => MoveRecord[]) => {
+    movesRef.current = updater(movesRef.current);
+    setMoves((prev) => {
+      const next = updater(prev);
+      movesRef.current = next;
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     gameStartFenRef.current = gameStartFen;
@@ -369,7 +386,7 @@ export function App() {
     const counts = emptyClassificationCounts();
     const losses: number[] = [];
     for (const m of moves) {
-      if (!m.isPlayerMove) continue;
+      if (!m.isPlayerMove || m.provisional) continue;
       counts[m.classification] = (counts[m.classification] ?? 0) + 1;
       losses.push(m.winProbLoss);
     }
@@ -392,7 +409,7 @@ export function App() {
       const counts = emptyClassificationCounts();
       const losses: number[] = [];
       for (const m of finalMoves) {
-        if (!m.isPlayerMove) continue;
+        if (!m.isPlayerMove || m.provisional) continue;
         counts[m.classification] = (counts[m.classification] ?? 0) + 1;
         losses.push(m.winProbLoss);
       }
@@ -422,38 +439,41 @@ export function App() {
     []
   );
 
-  const requestGeminiForMove = useCallback(async (record: MoveRecord, sessionNonce?: number) => {
-    const activeSettings = settingsRef.current;
-    if (!activeSettings.geminiApiKey.trim()) return;
+  const requestGeminiForMove = useCallback(
+    async (record: MoveRecord, sessionNonce?: number) => {
+      const activeSettings = settingsRef.current;
+      if (!activeSettings.geminiApiKey.trim()) return;
 
-    setMoves((prev) =>
-      prev.map((m) =>
-        m.ply === record.ply ? { ...m, aiLoading: true, aiError: undefined } : m
-      )
-    );
-
-    try {
-      const text = await explainMoveWithGemini({
-        apiKey: activeSettings.geminiApiKey,
-        model: activeSettings.geminiModel,
-        record,
-      });
-      if (sessionNonce !== undefined && sessionNonceRef.current !== sessionNonce) return;
-      setMoves((prev) =>
+      updateMovesSafe((prev) =>
         prev.map((m) =>
-          m.ply === record.ply ? { ...m, aiCoach: text, aiLoading: false, aiError: undefined } : m
+          m.ply === record.ply ? { ...m, aiLoading: true, aiError: undefined } : m
         )
       );
-    } catch (err) {
-      if (sessionNonce !== undefined && sessionNonceRef.current !== sessionNonce) return;
-      const msg = err instanceof Error ? err.message : 'Gagal memuat penjelasan Gemini.';
-      setMoves((prev) =>
-        prev.map((m) =>
-          m.ply === record.ply ? { ...m, aiLoading: false, aiError: msg } : m
-        )
-      );
-    }
-  }, []);
+
+      try {
+        const text = await explainMoveWithGemini({
+          apiKey: activeSettings.geminiApiKey,
+          model: activeSettings.geminiModel,
+          record,
+        });
+        if (sessionNonce !== undefined && sessionNonceRef.current !== sessionNonce) return;
+        updateMovesSafe((prev) =>
+          prev.map((m) =>
+            m.ply === record.ply ? { ...m, aiCoach: text, aiLoading: false, aiError: undefined } : m
+          )
+        );
+      } catch (err) {
+        if (sessionNonce !== undefined && sessionNonceRef.current !== sessionNonce) return;
+        const msg = err instanceof Error ? err.message : 'Gagal memuat penjelasan Gemini.';
+        updateMovesSafe((prev) =>
+          prev.map((m) =>
+            m.ply === record.ply ? { ...m, aiLoading: false, aiError: msg } : m
+          )
+        );
+      }
+    },
+    [updateMovesSafe]
+  );
 
   const preAnalyzePosition = useCallback(async (fen: string, sessionNonce: number) => {
     setIsAnalyzing(true);
@@ -510,15 +530,19 @@ export function App() {
           return;
         }
 
+        const liveSnapshot =
+          movesRef.current.length >= currentMovesSnapshot.length
+            ? movesRef.current
+            : currentMovesSnapshot;
         const fenAfterBot = chess.fen();
-        const botPly = currentMovesSnapshot.length + 1;
+        const botPly = liveSnapshot.length + 1;
         const moveNumber = Math.ceil(botPly / 2);
         const botColor: PieceColor = pColor === 'w' ? 'b' : 'w';
-        const sanHistory = [...currentMovesSnapshot.map((m) => m.san), botMove.san];
+        const sanHistory = [...liveSnapshot.map((m) => m.san), botMove.san];
 
         const prevEval =
-          currentMovesSnapshot.length > 0
-            ? currentMovesSnapshot[currentMovesSnapshot.length - 1].evalAfter
+          liveSnapshot.length > 0
+            ? liveSnapshot[liveSnapshot.length - 1].evalAfter
             : { cp: 20, mate: null };
 
         const facts = extractTacticalFacts({
@@ -559,14 +583,13 @@ export function App() {
           deterministicCoach: `Stockfish (${activeDiff.name}) merespons dengan ${botMove.san}.`,
         };
 
-        const updatedWithBot = [...currentMovesSnapshot, botRecord];
-        movesRef.current = updatedWithBot;
-        setMoves(updatedWithBot);
+        // Append bot move via functional merge so finalized player analysis is NEVER overwritten
+        updateMovesSafe((prev) => (prev.some((m) => m.ply === botPly) ? prev : [...prev, botRecord]));
         setViewPly(botPly);
         setIsBotThinking(false);
 
         // Official FIDE termination check across complete FEN history (#2)
-        const allFens = [gameStartFenRef.current, ...updatedWithBot.map((m) => m.fenAfter)];
+        const allFens = [gameStartFenRef.current, ...movesRef.current.map((m) => m.fenAfter)];
         const fide = evaluateFideStatus(allFens);
         if (fide.isAutomaticOver) {
           setQueuedPremove(null);
@@ -616,7 +639,7 @@ export function App() {
         if (sessionNonceRef.current !== sessionNonce) return;
         preMoveAnalysisCacheRef.current.set(fenAfterBot, postBotAnalysis);
         setLiveAnalysis(postBotAnalysis);
-        setMoves((prev) =>
+        updateMovesSafe((prev) =>
           prev.map((m) =>
             m.ply === botPly
               ? {
@@ -635,7 +658,7 @@ export function App() {
         }
       }
     },
-    [persistGame]
+    [persistGame, updateMovesSafe]
   );
 
   const startNewGame = useCallback(
@@ -936,11 +959,13 @@ export function App() {
             : 'good',
         facts: provisionalFacts,
         deterministicCoach: 'Stockfish sedang menghitung akurasi langkah ini...',
+        provisional: true,
       };
 
       const nextSnapshot = [...currentSnapshot, provisionalRecord];
-      movesRef.current = nextSnapshot;
-      setMoves(nextSnapshot);
+      updateMovesSafe((prev) =>
+        prev.some((m) => m.ply === playerPly) ? prev : [...prev, provisionalRecord]
+      );
       setViewPly(playerPly);
       setFocusedMovePly(playerPly);
 
@@ -1090,9 +1115,12 @@ export function App() {
             classification,
             facts,
             deterministicCoach,
+            provisional: false,
           };
 
-          setMoves((prev) => prev.map((m) => (m.ply === playerPly ? finalizedRecord : m)));
+          updateMovesSafe((prev) =>
+            prev.map((m) => (m.ply === playerPly ? finalizedRecord : m))
+          );
 
           if (fideAfterPlayer.isAutomaticOver) {
             const result: SavedGameSummary['result'] =
@@ -1143,6 +1171,7 @@ export function App() {
       playBotTurn,
       persistGame,
       requestGeminiForMove,
+      updateMovesSafe,
     ]
   );
 
@@ -1673,16 +1702,26 @@ export function App() {
             </button>
           </div>
 
-          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-3 sm:grid-cols-6 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
+          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-4 sm:grid-cols-7 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('play')}
-              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+              className={`px-1.5 sm:px-2 lg:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
                 activeTab === 'play' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
               }`}
             >
               <Swords className="w-4 h-4 shrink-0" />
               <span>Bermain</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('review')}
+              className={`px-1.5 sm:px-2 lg:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'review' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Link2 className="w-4 h-4 shrink-0" />
+              <span>Review</span>
             </button>
             <button
               type="button"
@@ -2360,7 +2399,23 @@ export function App() {
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 2: PAPAN KUSTOM (BOARD EDITOR + LANGKAH TERBAIK ENGINE)           */}
+        {/* TAB 2: REVIEW GAME DARI LINK CHESS.COM / PGN                          */}
+        {/* ===================================================================== */}
+        {activeTab === 'review' && (
+          <Suspense fallback={<TabLoadingFallback label="Review Game" />}>
+            <LinkGameReviewView
+              boardTheme={settings.boardTheme}
+              engineReady={engineStatus === 'ready'}
+              activeEngineLabel={engineBadgeLabel}
+              geminiApiKey={settings.geminiApiKey}
+              geminiModel={settings.geminiModel}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          </Suspense>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 3: PAPAN KUSTOM (BOARD EDITOR + LANGKAH TERBAIK ENGINE)           */}
         {/* ===================================================================== */}
         {activeTab === 'custom' && (
           <Suspense fallback={<TabLoadingFallback label="Papan Kustom" />}>

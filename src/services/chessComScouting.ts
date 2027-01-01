@@ -1572,6 +1572,153 @@ export function getCachedGamePgn(game: Pick<ScoutedGame, 'id' | 'url' | 'pgn'>):
 }
 
 /**
+ * Converts a single RawChessComGame from Chess.com PubAPI into a normalized ScoutedGame
+ * from the perspective of `focusUsername` (or White if not matched), caching its PGN in memory.
+ */
+export function buildScoutedGameFromRaw(
+  raw: RawChessComGame,
+  focusUsername?: string | null,
+  archiveUrl?: string
+): { game: ScoutedGame; displayUsername: string } | null {
+  if (raw.rules && raw.rules !== 'chess') return null;
+  const timeClass: ChessComTimeClass = isSupportedTimeClass(raw.time_class)
+    ? raw.time_class
+    : 'rapid';
+
+  const whiteName = raw.white?.username || 'Putih';
+  const blackName = raw.black?.username || 'Hitam';
+  const targetLower = (focusUsername ?? '').trim().toLowerCase();
+
+  const playerColor: 'w' | 'b' =
+    targetLower && blackName.toLowerCase() === targetLower ? 'b' : 'w';
+  const displayUsername = playerColor === 'w' ? whiteName : blackName;
+
+  const playerSide = playerColor === 'w' ? raw.white : raw.black;
+  const oppSide = playerColor === 'w' ? raw.black : raw.white;
+  const playerCode = (playerSide?.result || '').toLowerCase();
+  const oppCode = (oppSide?.result || '').toLowerCase();
+
+  let outcome: GameOutcome;
+  if (playerCode === 'win') {
+    outcome = 'win';
+  } else if (DRAW_RESULTS.has(playerCode) || DRAW_RESULTS.has(oppCode)) {
+    outcome = 'draw';
+  } else if (LOSS_RESULTS.has(playerCode) || oppCode === 'win') {
+    outcome = 'loss';
+  } else {
+    outcome = 'draw';
+  }
+
+  const term = classifyTermination(outcome, playerCode, oppCode);
+  const opening = normalizeChessComOpeningName(raw.eco, raw.pgn);
+  const moveCount = countFullMovesFromPgn(raw.pgn);
+  const officialAcc =
+    playerColor === 'w'
+      ? typeof raw.accuracies?.white === 'number'
+        ? round1(raw.accuracies.white)
+        : null
+      : typeof raw.accuracies?.black === 'number'
+      ? round1(raw.accuracies.black)
+      : null;
+
+  const gameUrl = raw.url || `https://www.chess.com/member/${displayUsername.toLowerCase()}`;
+  const id = gameUrl;
+
+  if (raw.pgn) {
+    pgnMemoryStore.set(id, raw.pgn);
+    if (raw.url) pgnMemoryStore.set(raw.url, raw.pgn);
+  }
+
+  const localMap = loadLocalReviewAccuracies();
+  const key = normalizeGameKey(gameUrl);
+  const localHit = officialAcc === null ? localMap[key] ?? null : null;
+
+  if (officialAcc !== null && key in localMap) {
+    pruneLocalReviewAccuracies([key]);
+  }
+
+  const playerAccuracy =
+    officialAcc !== null
+      ? officialAcc
+      : localHit
+      ? round1(playerColor === 'w' ? localHit.whiteAccuracy : localHit.blackAccuracy)
+      : null;
+
+  const accuracySource: AccuracySource | null =
+    officialAcc !== null ? 'chesscom' : localHit ? 'engine' : null;
+
+  return {
+    displayUsername,
+    game: {
+      id,
+      url: gameUrl,
+      endTimeUnix: raw.end_time ?? Math.floor(Date.now() / 1000),
+      timeClass,
+      timeControl: raw.time_control || '-',
+      rated: Boolean(raw.rated),
+      playerColor,
+      playerRating: playerSide?.rating ?? 0,
+      opponentUsername: oppSide?.username || (playerColor === 'w' ? 'Hitam' : 'Putih'),
+      opponentRating: oppSide?.rating ?? 0,
+      outcome,
+      playerResultCode: playerCode,
+      opponentResultCode: oppCode,
+      terminationCategory: term.category,
+      terminationLabel: term.label,
+      eco: opening.eco,
+      openingName: opening.name,
+      moveCount,
+      playerAccuracy,
+      accuracySource,
+      accuracyEngineLabel: accuracySource === 'engine' ? localHit?.engineLabel : undefined,
+      archiveUrl: archiveUrl ?? raw._archiveUrl,
+      pgn: raw.pgn,
+    },
+  };
+}
+
+/**
+ * Searches in-memory and localStorage scouting caches for a game matching a numeric Chess.com game ID.
+ */
+export function findCachedScoutedGameById(
+  gameId: string,
+  gameType: 'live' | 'daily' | 'any' = 'any'
+): { game: ScoutedGame; displayUsername: string } | null {
+  const matches = (url: string): boolean => {
+    const clean = url.trim().replace(/\/+$/, '').toLowerCase();
+    if (!clean.endsWith(`/${gameId}`)) return false;
+    if (gameType === 'live') return clean.includes('/live/');
+    if (gameType === 'daily') return clean.includes('/daily/');
+    return true;
+  };
+
+  for (const entry of memoryCache.values()) {
+    const hit = entry.report.last30Days.games.find((g) => matches(g.url) || matches(g.id));
+    if (hit) {
+      return { game: hit, displayUsername: entry.report.profile.displayUsername };
+    }
+  }
+
+  try {
+    const raw = localStorage.getItem(CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredCachePayload;
+    for (const entry of parsed.entries ?? []) {
+      const hit = entry.report?.last30Days?.games?.find(
+        (g) => matches(g.url) || matches(g.id)
+      );
+      if (hit) {
+        return { game: hit, displayUsername: entry.report.profile.displayUsername };
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  return null;
+}
+
+/**
  * Ensures PGN text is available for a scouted game so it can be reviewed locally with Stockfish.
  * Checks inline PGN and in-memory store first; if loaded from compact localStorage cache after
  * page reload, fetches only the single monthly archive containing the game.

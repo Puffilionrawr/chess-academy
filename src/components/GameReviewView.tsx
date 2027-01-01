@@ -68,6 +68,7 @@ interface GameReviewViewProps {
   geminiApiKey: string;
   geminiModel: GeminiModelId;
   onBack: () => void;
+  backLabel?: string;
   onOpenSettings: () => void;
   onReviewCompleted?: (
     game: ScoutedGame,
@@ -111,6 +112,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   geminiApiKey,
   geminiModel,
   onBack,
+  backLabel = 'Kembali ke Scouting',
   onOpenSettings,
   onReviewCompleted,
   onChessComAccuracyFound,
@@ -752,7 +754,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               className="px-3 py-1.5 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Kembali ke Scouting
+              {backLabel}
             </button>
 
             <div className="min-w-0">

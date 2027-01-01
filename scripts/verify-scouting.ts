@@ -14,6 +14,10 @@ import {
   computeDualPlayerReviewStats,
   parsePgnForReview,
 } from '../src/services/gameReviewAnalyzer.ts';
+import {
+  buildScoutedGameFromPgn,
+  parseChessComGameUrl,
+} from '../src/services/chessComGameLink.ts';
 
 function assert(condition: boolean, label: string) {
   if (!condition) {
@@ -407,6 +411,50 @@ assert(
       gUpgraded.accuracyEngineLabel === undefined &&
       step2.supersededKeys.includes('https://www.chess.com/game/live/acc-unreviewed'),
     'Once reviewed on Chess.com, game automatically upgrades from local engine (83.6%) to official Chess.com (86.4%) and prunes local entry'
+  );
+}
+
+// 7. Chess.com Game Link URL Parsing & PGN Direct Import
+{
+  const live1 = parseChessComGameUrl('https://www.chess.com/game/live/191483493482');
+  assert(
+    live1.ok && live1.data.gameId === '191483493482' && live1.data.gameType === 'live',
+    'parseChessComGameUrl parses standard /game/live/{id}'
+  );
+
+  const analysis1 = parseChessComGameUrl(
+    'https://www.chess.com/analysis/game/live/191483493482?tab=review&username=TheGreatTomo'
+  );
+  assert(
+    analysis1.ok &&
+      analysis1.data.gameId === '191483493482' &&
+      analysis1.data.gameType === 'live' &&
+      analysis1.data.usernameHint === 'thegreattomo',
+    'parseChessComGameUrl parses /analysis/game/live/{id} and extracts ?username= hint'
+  );
+
+  const daily1 = parseChessComGameUrl('chess.com/daily/game/987654321');
+  assert(
+    daily1.ok && daily1.data.gameId === '987654321' && daily1.data.gameType === 'daily',
+    'parseChessComGameUrl parses schemeless /daily/game/{id}'
+  );
+
+  const badProfile = parseChessComGameUrl('https://www.chess.com/member/thegreattomo');
+  assert(!badProfile.ok, 'parseChessComGameUrl rejects profile link without game ID');
+
+  const badHost = parseChessComGameUrl('https://lichess.org/abcd1234');
+  assert(!badHost.ok, 'parseChessComGameUrl rejects non-chess.com domain cleanly');
+
+  const pgnParsed = buildScoutedGameFromPgn(
+    '[White "Alpha"]\n[Black "Beta"]\n[WhiteElo "1500"]\n[BlackElo "1480"]\n[Result "1-0"]\n[ECO "C20"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0'
+  );
+  assert(
+    pgnParsed.ok &&
+      pgnParsed.displayUsername === 'Alpha' &&
+      pgnParsed.game.opponentUsername === 'Beta' &&
+      pgnParsed.game.outcome === 'win' &&
+      pgnParsed.game.moveCount === 4,
+    'buildScoutedGameFromPgn extracts players, ratings, outcome, and move count cleanly'
   );
 }
 
