@@ -88,10 +88,15 @@ export interface ScoutedGame {
   openingName: string;
   moveCount: number;
   playerAccuracy: number | null;
+  /** Opponent's accuracy when available from Chess.com review or local Stockfish review */
+  opponentAccuracy?: number | null;
   /** Origin of `playerAccuracy`: official Chess.com review or local Stockfish engine review */
   accuracySource?: AccuracySource | null;
   /** Short engine label when `accuracySource === 'engine'` (e.g. "SF 19 Lite", "SF 19 Full") */
   accuracyEngineLabel?: string;
+  /** True when the game belongs to a Chess.com tournament / arena / swiss event */
+  isTournament?: boolean;
+  tournamentUrl?: string | null;
   /** Monthly archive URL used for on-demand PGN hydration when loaded from compact localStorage cache */
   archiveUrl?: string;
   /** PGN retained in memory or hydrated on demand for Stockfish review/scanning */
@@ -300,7 +305,9 @@ export interface FairPlaySignalItem {
   id:
     | 'official_status'
     | 'clock_pacing'
+    | 'recapture_delay'
     | 'accuracy_vs_elo'
+    | 'tournament_shift'
     | 'rating_velocity'
     | 'upset_streaks'
     | 'account_context';
@@ -327,8 +334,11 @@ export interface FairPlayFlaggedGame {
   outcome: GameOutcome;
   moveCount: number;
   playerAccuracy: number | null;
+  opponentAccuracy?: number | null;
+  isTournament?: boolean;
   middlegameClockCv: number | null;
   middlegameMedianSec: number | null;
+  recaptureMedianSec?: number | null;
   anomalyPoints: number;
   reasons: string[];
 }
@@ -348,11 +358,68 @@ export interface FairPlayScreeningReport {
     clockGamesAnalyzed: number;
     roboticClockGamesCount: number;
     accuracyOutlierGamesCount: number;
+    recaptureMovesAnalyzed: number;
+    tournamentGamesCount: number;
   };
   signals: FairPlaySignalItem[];
   flaggedGames: FairPlayFlaggedGame[];
   headlineSummary: string;
   disclaimer: string;
+}
+
+export interface DeepFairPlayMovePoint {
+  ply: number;
+  moveNumber: number;
+  san: string;
+  thinkSec: number | null;
+  cpLoss: number;
+  winProbLoss: number;
+  isCriticalPosition: boolean;
+  matchedTop1: boolean;
+  matchedTop2: boolean;
+  wasBehindBefore: boolean;
+}
+
+export interface DeepFairPlayGameAudit {
+  gameId: string;
+  url: string;
+  opponentUsername: string;
+  opponentRating: number;
+  playerRating: number;
+  timeClass: ChessComTimeClass;
+  moveCount: number;
+  endTimeUnix: number;
+  movesAnalyzed: number;
+  acpl: number;
+  top1Rate: number;
+  top2Rate: number;
+  criticalMovesCount: number;
+  criticalTop1Rate: number | null;
+  criticalTop2Rate: number | null;
+  behindMovesCount: number;
+  behindAcpl: number | null;
+  normalAcpl: number | null;
+  comebackShiftDetected: boolean;
+  pauseBeforeCriticalTopCount: number;
+  movePoints: DeepFairPlayMovePoint[];
+}
+
+export interface DeepFairPlayScanResult {
+  gamesScanned: number;
+  totalMovesAnalyzed: number;
+  overallAcpl: number;
+  overallTop1Rate: number;
+  overallTop2Rate: number;
+  criticalMovesTotal: number;
+  criticalTop1Rate: number | null;
+  criticalTop2Rate: number | null;
+  comebackShiftGamesCount: number;
+  pauseSpikeHitsTotal: number;
+  deepAnomalyScore: number;
+  deepLevel: 'normal' | 'watch' | 'moderate' | 'high';
+  deepLevelLabel: string;
+  summaryText: string;
+  gameAudits: DeepFairPlayGameAudit[];
 }
 
 export interface ScoutingReport {

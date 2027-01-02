@@ -42,12 +42,19 @@ import {
 } from '../services/chessComScouting';
 import { analyzeScoutingWithGemini } from '../services/geminiCoach';
 import {
+  type DeepFairPlayScanProgress,
+  runDeepFairPlayStockfishScan,
+} from '../services/fairPlayDeepScanner';
+import {
   type StockfishScanProgress,
   scanRecentLossesWithStockfish,
 } from '../services/scoutingStockfishScanner';
 import type { GeminiModelId, PieceColor } from '../types/chess';
 import type {
   ChessComTimeClass,
+  DeepFairPlayGameAudit,
+  DeepFairPlayMovePoint,
+  DeepFairPlayScanResult,
   GameOutcome,
   LocalGameReviewAccuracy,
   OpeningStat,
@@ -282,6 +289,189 @@ const OpeningListCard: React.FC<{
   );
 };
 
+/**
+ * Lightweight interactive SVG Scatter Plot: Think Time (seconds) vs CP Loss per move.
+ * Highlights Critical-Position Top-1 hits (cyan) and Comeback-while-losing moves (rose).
+ */
+const ThinkVsCpScatterChart: React.FC<{ audit: DeepFairPlayGameAudit }> = ({ audit }) => {
+  const [hovered, setHovered] = useState<DeepFairPlayMovePoint | null>(null);
+  const timedPoints = useMemo(
+    () => audit.movePoints.filter((p) => p.thinkSec !== null),
+    [audit.movePoints]
+  );
+
+  if (timedPoints.length < 3) {
+    return (
+      <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-4 text-center text-[11px] text-slate-400">
+        Partai ini tidak memiliki cukup timestamp <code>[%clk]</code> untuk grafik sebaran waktu vs kualitas langkah.
+      </div>
+    );
+  }
+
+  const maxThink = Math.max(15, Math.ceil(Math.max(...timedPoints.map((p) => p.thinkSec ?? 0)) / 5) * 5);
+  const maxCp = 220;
+  const W = 520;
+  const H = 190;
+  const padL = 42;
+  const padR = 16;
+  const padT = 14;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const toX = (sec: number) => padL + (Math.min(maxThink, Math.max(0, sec)) / maxThink) * plotW;
+  const toY = (cp: number) => padT + plotH - (Math.min(maxCp, Math.max(0, cp)) / maxCp) * plotH;
+
+  return (
+    <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-bold text-slate-200">
+          Sebaran Waktu Berpikir (dtk) vs CP Loss — vs {audit.opponentUsername}
+        </span>
+        <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block" />
+            Posisi Kritis Top-1
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block" />
+            Tertinggal (&lt;=-2.2)
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-slate-400 inline-block" />
+            Langkah Biasa
+          </span>
+        </div>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-44 sm:h-48 block overflow-visible"
+        role="img"
+        aria-label="Grafik waktu berpikir vs kehilangan centipawn"
+      >
+        {/* Horizontal grid lines (CP Loss: 0, 50, 100, 200) */}
+        {[0, 50, 100, 200].map((cp) => {
+          const y = toY(cp);
+          return (
+            <g key={cp}>
+              <line
+                x1={padL}
+                x2={W - padR}
+                y1={y}
+                y2={y}
+                stroke="rgba(148,163,184,0.16)"
+                strokeDasharray={cp === 0 ? undefined : '3 3'}
+              />
+              <text
+                x={padL - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-slate-500 text-[9px] font-mono"
+              >
+                {cp}cp
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Vertical grid lines (Seconds) */}
+        {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+          const sec = Math.round(maxThink * frac);
+          const x = toX(sec);
+          return (
+            <g key={frac}>
+              <line
+                x1={x}
+                x2={x}
+                y1={padT}
+                y2={H - padB}
+                stroke="rgba(148,163,184,0.12)"
+              />
+              <text
+                x={x}
+                y={H - 8}
+                textAnchor="middle"
+                className="fill-slate-500 text-[9px] font-mono"
+              >
+                {sec}s
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Data points */}
+        {timedPoints.map((pt) => {
+          const cx = toX(pt.thinkSec ?? 0);
+          const cy = toY(pt.cpLoss);
+          const isCritTop1 = pt.isCriticalPosition && pt.matchedTop1;
+          const isSelected = hovered?.ply === pt.ply;
+          const fill = isCritTop1
+            ? '#22d3ee'
+            : pt.wasBehindBefore
+            ? '#fb7185'
+            : pt.matchedTop1
+            ? '#34d399'
+            : '#94a3b8';
+
+          return (
+            <g
+              key={pt.ply}
+              className="cursor-pointer"
+              onMouseEnter={() => setHovered(pt)}
+              onClick={() => setHovered(pt)}
+            >
+              {isCritTop1 && (
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={isSelected ? 8 : 6}
+                  fill="none"
+                  stroke="#22d3ee"
+                  strokeWidth={1.3}
+                  opacity={0.75}
+                />
+              )}
+              <circle
+                cx={cx}
+                cy={cy}
+                r={isSelected ? 5 : isCritTop1 ? 4 : 3.2}
+                fill={fill}
+                stroke="#020617"
+                strokeWidth={1}
+              />
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="text-[11px] font-mono text-slate-300 min-h-[1.25rem]">
+        {hovered ? (
+          <span>
+            Langkah <strong className="text-white">{hovered.moveNumber}. {hovered.san}</strong> ·{' '}
+            <strong className="text-amber-300">{hovered.thinkSec} dtk</strong> ·{' '}
+            <strong className={hovered.cpLoss === 0 ? 'text-emerald-300' : 'text-slate-200'}>
+              {hovered.cpLoss} cp loss
+            </strong>
+            {hovered.isCriticalPosition && (
+              <span className="text-cyan-300">
+                {' '}· Posisi Kritis ({hovered.matchedTop1 ? 'Top-1' : hovered.matchedTop2 ? 'Top-2' : 'Bukan Top-2'})
+              </span>
+            )}
+            {hovered.wasBehindBefore && (
+              <span className="text-rose-300"> · Saat tertinggal &lt;=-2.2</span>
+            )}
+          </span>
+        ) : (
+          <span className="text-slate-500">
+            Arahkan kursor atau klik titik untuk melihat langkah, durasi berpikir, dan kehilangan centipawn (semakin ke bawah = makin persis engine).
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const ScoutingView: React.FC<ScoutingViewProps> = ({
   boardTheme,
   geminiApiKey,
@@ -317,12 +507,21 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiModelUsed, setAiModelUsed] = useState<GeminiModelId | null>(null);
 
-  // Optional Stockfish WASM sampling state
+  // Optional Stockfish WASM sampling state (losses phase scan)
   const [sfScan, setSfScan] = useState<StockfishPhaseScanResult | null>(null);
   const [sfScanning, setSfScanning] = useState(false);
   const [sfProgress, setSfProgress] = useState<StockfishScanProgress | null>(null);
   const [sfError, setSfError] = useState<string | null>(null);
   const sfAbortRef = useRef<AbortController | null>(null);
+
+  // On-demand Deep Fair-Play Stockfish Audit state
+  const [deepFpScan, setDeepFpScan] = useState<DeepFairPlayScanResult | null>(null);
+  const [deepFpScanning, setDeepFpScanning] = useState(false);
+  const [deepFpProgress, setDeepFpProgress] = useState<DeepFairPlayScanProgress | null>(null);
+  const [deepFpError, setDeepFpError] = useState<string | null>(null);
+  const [selectedDeepAuditIdx, setSelectedDeepAuditIdx] = useState<number>(0);
+  const deepFpAbortRef = useRef<AbortController | null>(null);
+
   const scoutAbortRef = useRef<AbortController | null>(null);
 
   // Copy feedback
@@ -334,6 +533,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   useEffect(() => {
     return () => {
       sfAbortRef.current?.abort();
+      deepFpAbortRef.current?.abort();
       scoutAbortRef.current?.abort();
     };
   }, []);
@@ -392,6 +592,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       // Abort any ongoing Stockfish scan and prior scouting request
       sfAbortRef.current?.abort();
       sfAbortRef.current = null;
+      deepFpAbortRef.current?.abort();
+      deepFpAbortRef.current = null;
       scoutAbortRef.current?.abort();
       const scoutController = new AbortController();
       scoutAbortRef.current = scoutController;
@@ -400,6 +602,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       setSfProgress(null);
       setSfScan(null);
       setSfError(null);
+      setDeepFpScanning(false);
+      setDeepFpProgress(null);
+      setDeepFpScan(null);
+      setDeepFpError(null);
+      setSelectedDeepAuditIdx(0);
 
       activeRunIdRef.current += 1;
       const runId = activeRunIdRef.current;
@@ -522,9 +729,59 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     sfAbortRef.current?.abort();
   };
 
+  const handleStartDeepFairPlayScan = async () => {
+    if (!report || !engineReady || deepFpScanning) return;
+    sfAbortRef.current?.abort();
+    setSfScanning(false);
+
+    const runId = activeRunIdRef.current;
+    deepFpAbortRef.current?.abort();
+    const controller = new AbortController();
+    deepFpAbortRef.current = controller;
+
+    setDeepFpScanning(true);
+    setDeepFpError(null);
+    setDeepFpProgress(null);
+    setSelectedDeepAuditIdx(0);
+
+    try {
+      const result = await runDeepFairPlayStockfishScan({
+        report,
+        maxGames: 4,
+        depth: 12,
+        signal: controller.signal,
+        onProgress: (prog) => {
+          if (activeRunIdRef.current === runId) setDeepFpProgress(prog);
+        },
+      });
+      if (activeRunIdRef.current !== runId || controller.signal.aborted) return;
+      setDeepFpScan(result);
+    } catch (err) {
+      if (
+        activeRunIdRef.current !== runId ||
+        (err instanceof Error && err.message === 'DEEP_SCAN_ABORTED')
+      ) {
+        return;
+      }
+      setDeepFpError(
+        err instanceof Error ? err.message : 'Gagal menjalankan Deep Fair-Play Scan.'
+      );
+    } finally {
+      if (activeRunIdRef.current === runId) {
+        setDeepFpScanning(false);
+        setDeepFpProgress(null);
+        deepFpAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleCancelDeepFairPlayScan = () => {
+    deepFpAbortRef.current?.abort();
+  };
+
   const handleDownloadMarkdown = () => {
     if (!report) return;
-    const md = buildScoutingMarkdown(report, aiAnalysis, sfScan);
+    const md = buildScoutingMarkdown(report, aiAnalysis, sfScan, deepFpScan);
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const dateStamp = new Date().toISOString().slice(0, 10);
@@ -539,7 +796,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
 
   const handleCopyMarkdown = async () => {
     if (!report) return;
-    const md = buildScoutingMarkdown(report, aiAnalysis, sfScan);
+    const md = buildScoutingMarkdown(report, aiAnalysis, sfScan, deepFpScan);
     try {
       await navigator.clipboard.writeText(md);
       setCopiedMd(true);
@@ -610,6 +867,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   const handleOpenGameReview = useCallback((game: ScoutedGame) => {
     sfAbortRef.current?.abort();
     setSfScanning(false);
+    deepFpAbortRef.current?.abort();
+    setDeepFpScanning(false);
     setReviewingGame(game);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
@@ -1388,8 +1647,16 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     <strong className="text-slate-200">{fp.sampleSummary.clockGamesAnalyzed}</strong>
                   </span>
                   <span>
+                    Posisi rekap paksa:{' '}
+                    <strong className="text-slate-200">{fp.sampleSummary.recaptureMovesAnalyzed}</strong>
+                  </span>
+                  <span>
                     Berakurasi:{' '}
                     <strong className="text-slate-200">{fp.sampleSummary.accuracyGamesAnalyzed}</strong>
+                  </span>
+                  <span>
+                    Partai turnamen:{' '}
+                    <strong className="text-slate-200">{fp.sampleSummary.tournamentGamesCount}</strong>
                   </span>
                 </div>
 
@@ -1476,9 +1743,17 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                               <span className="text-slate-400 font-mono text-[11px]">
                                 {fg.moveCount} langkah · {formatDateShort(fg.endTimeUnix)}
                               </span>
+                              {fg.isTournament && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200">
+                                  Turnamen
+                                </span>
+                              )}
                               {fg.playerAccuracy !== null && (
                                 <span className="font-mono text-[11px] font-bold text-cyan-300">
                                   Akurasi {fg.playerAccuracy}%
+                                  {fg.opponentAccuracy !== null && fg.opponentAccuracy !== undefined
+                                    ? ` (lawan ${fg.opponentAccuracy}%)`
+                                    : ''}
                                 </span>
                               )}
                               {fg.middlegameClockCv !== null && (
@@ -1504,6 +1779,174 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                     </div>
                   </div>
                 )}
+
+                {/* On-Demand Deep Fair-Play Stockfish Audit (Upgrade #4) */}
+                <div className="rounded-xl ui-surface-deep border border-cyan-500/30 p-3.5 sm:p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-extrabold text-white inline-flex items-center gap-1.5">
+                        <Cpu className="w-4 h-4 text-cyan-400" />
+                        Deep Fair-Play Scan (Stockfish MultiPV 2 · D12)
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        Menguji hingga 4 partai teratas untuk mendeteksi kecocokan langkah kritis
+                        non-rekap (gap &gt;= 1.5 pion), lonjakan akurasi saat tertinggal (<em>comeback shift</em>),
+                        serta grafik waktu berpikir vs kehilangan centipawn.
+                      </p>
+                    </div>
+
+                    <div className="no-print shrink-0">
+                      {deepFpScanning ? (
+                        <button
+                          type="button"
+                          onClick={handleCancelDeepFairPlayScan}
+                          className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/45 text-rose-200 text-xs font-bold inline-flex items-center gap-1.5"
+                        >
+                          <Square className="w-3.5 h-3.5" />
+                          Hentikan Scan
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-deep-fairplay-btn="true"
+                          disabled={!engineReady || fp.sampleSummary.longGamesAnalyzed === 0}
+                          onClick={() => void handleStartDeepFairPlayScan()}
+                          className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow transition-colors"
+                        >
+                          <Cpu className="w-3.5 h-3.5" />
+                          {deepFpScan ? 'Jalankan Ulang Deep Scan' : 'Jalankan Deep Fair-Play Scan'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {deepFpScanning && deepFpProgress && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-cyan-200">
+                        <span className="inline-flex items-center gap-1.5 truncate">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          {deepFpProgress.statusMessage}
+                        </span>
+                        <span className="shrink-0 ml-2">
+                          {deepFpProgress.movesDoneInGame}/{deepFpProgress.totalMovesInGame}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-cyan-400 transition-all"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                ((deepFpProgress.gameIndex +
+                                  deepFpProgress.movesDoneInGame /
+                                    Math.max(1, deepFpProgress.totalMovesInGame)) /
+                                  Math.max(1, deepFpProgress.totalGames)) *
+                                  100
+                              )
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {deepFpError && !deepFpScanning && (
+                    <div className="text-xs text-rose-300 flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{deepFpError}</span>
+                    </div>
+                  )}
+
+                  {deepFpScan && !deepFpScanning && (
+                    <div data-deep-fairplay-result="true" className="space-y-3 pt-1 border-t border-slate-800">
+                      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
+                        <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                          <div className="text-[10px] text-slate-400">Skor Anomali Engine</div>
+                          <div
+                            className={`text-base font-black font-mono mt-0.5 ${
+                              deepFpScan.deepLevel === 'high'
+                                ? 'text-rose-300'
+                                : deepFpScan.deepLevel === 'moderate'
+                                ? 'text-amber-300'
+                                : deepFpScan.deepLevel === 'watch'
+                                ? 'text-sky-300'
+                                : 'text-emerald-300'
+                            }`}
+                          >
+                            {deepFpScan.deepAnomalyScore}/100
+                          </div>
+                          <div className="text-[10px] text-slate-400">{deepFpScan.deepLevelLabel}</div>
+                        </div>
+                        <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                          <div className="text-[10px] text-slate-400">ACPL (Non-Buku)</div>
+                          <div className="text-base font-black font-mono text-white mt-0.5">
+                            {deepFpScan.overallAcpl} cp
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {deepFpScan.totalMovesAnalyzed} langkah · {deepFpScan.gamesScanned} partai
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                          <div className="text-[10px] text-slate-400">Top-1 / Top-2 Match</div>
+                          <div className="text-base font-black font-mono text-cyan-300 mt-0.5">
+                            {deepFpScan.overallTop1Rate}% / {deepFpScan.overallTop2Rate}%
+                          </div>
+                          <div className="text-[10px] text-slate-400">Semua langkah non-buku</div>
+                        </div>
+                        <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                          <div className="text-[10px] text-slate-400">Posisi Kritis Top-1</div>
+                          <div className="text-base font-black font-mono text-amber-300 mt-0.5">
+                            {deepFpScan.criticalTop1Rate !== null
+                              ? `${deepFpScan.criticalTop1Rate}%`
+                              : 'N/A'}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {deepFpScan.criticalMovesTotal} posisi (gap &gt;=1.5)
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                          <div className="text-[10px] text-slate-400">Comeback &amp; Jeda Kritis</div>
+                          <div className="text-base font-black font-mono text-rose-300 mt-0.5">
+                            {deepFpScan.comebackShiftGamesCount}x / {deepFpScan.pauseSpikeHitsTotal}x
+                          </div>
+                          <div className="text-[10px] text-slate-400">Shift / Jeda &gt;=10s</div>
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-200 leading-relaxed">
+                        {deepFpScan.summaryText}
+                      </p>
+
+                      {deepFpScan.gameAudits.length > 0 && (
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {deepFpScan.gameAudits.map((aud, idx) => (
+                              <button
+                                key={aud.gameId}
+                                type="button"
+                                onClick={() => setSelectedDeepAuditIdx(idx)}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                  selectedDeepAuditIdx === idx
+                                    ? 'btn-accent-soft border-accent'
+                                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                                }`}
+                              >
+                                #{idx + 1} vs {aud.opponentUsername} (ACPL {aud.acpl})
+                              </button>
+                            ))}
+                          </div>
+
+                          {deepFpScan.gameAudits[selectedDeepAuditIdx] && (
+                            <ThinkVsCpScatterChart
+                              audit={deepFpScan.gameAudits[selectedDeepAuditIdx]}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {/* Honest Disclaimer Footer */}
                 <div className="rounded-xl bg-slate-950/60 border border-slate-800/90 px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-slate-400 leading-relaxed">

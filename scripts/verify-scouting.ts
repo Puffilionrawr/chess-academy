@@ -25,7 +25,12 @@ import {
 } from '../src/services/playerCloningBot.ts';
 import {
   analyzeGameClockPacingFromPgn,
+  analyzeRecaptureClockDelayFromPgn,
+  getOpponentAccuracyWeight,
 } from '../src/services/fairPlayScreening.ts';
+import {
+  summarizeDeepFairPlayAudits,
+} from '../src/services/fairPlayDeepScanner.ts';
 
 function assert(condition: boolean, label: string) {
   if (!condition) {
@@ -926,6 +931,244 @@ assert(
   assert(
     gmRep.fairPlay !== undefined && gmRep.fairPlay.level === 'normal',
     `Titled GM with 88% accuracy and natural human clock pacing stays Normal (got ${gmRep.fairPlay?.anomalyIndex}/100, ${gmRep.fairPlay?.level})`
+  );
+
+  // Case E: Upgrade #1 Opponent Accuracy Weighting (dampens blunder-heavy opponent, boosts strong opponent)
+  assert(
+    getOpponentAccuracyWeight(48) === 0.45 && getOpponentAccuracyWeight(84) === 1.25,
+    'getOpponentAccuracyWeight dampens <58% blunder opponents (0.45x) and boosts >=78% strong opponents (1.25x)'
+  );
+
+  // Case F: Upgrade #2 Obvious Recapture Delay Detector (real legal PGN with multiple obvious recaptures!)
+  const legalRecapMoves = [
+    'e4', 'e5', 'Nf3', 'Nc6', 'd4', 'exd4', 'Nxd4', 'Bc5',
+    'Be3', 'Qf6', 'c3', 'Nge7', 'Bc4', 'Ne5', 'Be2', 'd5',
+    'exd5', 'Nxd5', 'O-O', 'Nxe3', 'fxe3', 'Qg5', 'Qd2', 'Bh3',
+    'Rf2', 'Bxd4', 'cxd4', 'Ng4', 'Bxg4', 'Bxg4', 'Nc3', 'O-O',
+    'Raf1', 'Rad8', 'Ne4', 'Qe7', 'Nc5', 'b6', 'Nd3', 'c5',
+    'dxc5', 'bxc5', 'Qc3', 'Qxe3', 'Nxc5', 'Qxc3', 'bxc3', 'Rc8',
+  ];
+  const buildLegalTimedPgn = (whiteObviousSec: number, whiteNormalSec: number) => {
+    let wClk = 600;
+    let bClk = 600;
+    const out: string[] = ['[Event "Live Chess"]\n'];
+    let prevBlackCaptured = false;
+    for (let i = 0; i < legalRecapMoves.length; i += 2) {
+      const wm = legalRecapMoves[i];
+      const bm = legalRecapMoves[i + 1];
+      const wIsRecap = prevBlackCaptured && wm.includes('x');
+      wClk -= wIsRecap ? whiteObviousSec : whiteNormalSec;
+      bClk -= 4.0;
+      prevBlackCaptured = bm.includes('x');
+      out.push(
+        `${i / 2 + 1}. ${wm} {[%clk ${formatClk(wClk)}]} ${i / 2 + 1}... ${bm} {[%clk ${formatClk(bClk)}]}`
+      );
+    }
+    return out.join(' ');
+  };
+
+  const slowRecapPgn = buildLegalTimedPgn(5.8, 6.2);
+  const fastRecapPgn = buildLegalTimedPgn(0.8, 12.0);
+  const slowRecap = analyzeRecaptureClockDelayFromPgn(slowRecapPgn, 'w', 'rapid', '600');
+  const fastRecap = analyzeRecaptureClockDelayFromPgn(fastRecapPgn, 'w', 'rapid', '600');
+  assert(
+    slowRecap !== null &&
+      slowRecap.obviousTimes.length === 3 &&
+      (slowRecap.obviousMedianSec ?? 0) >= 5.0 &&
+      fastRecap !== null &&
+      fastRecap.obviousTimes.length === 3 &&
+      (fastRecap.obviousMedianSec ?? 99) <= 1.2,
+    `analyzeRecaptureClockDelayFromPgn separates slow alt-tab recaptures (${slowRecap?.obviousMedianSec}s) from human reflex recaptures (${fastRecap?.obviousMedianSec}s)`
+  );
+
+  // Case G: Upgrade #3 Tournament vs Casual Self-Baseline Shift
+  const tourneyShiftGames: RawChessComGame[] = [];
+  for (let i = 0; i < 16; i++) {
+    const isWin = i % 2 === 0;
+    tourneyShiftGames.push({
+      url: `https://www.chess.com/game/live/casual-${i}`,
+      end_time: nowUnix - (30 - i) * 3600,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      pgn: humanPgn,
+      accuracies: { white: 69.5, black: 71.0 },
+      white: { username: 'TourneyJumper', rating: 1300, result: isWin ? 'win' : 'resigned' },
+      black: { username: `Cas${i}`, rating: 1310, result: isWin ? 'resigned' : 'win' },
+    });
+  }
+  for (let i = 0; i < 6; i++) {
+    tourneyShiftGames.push({
+      url: `https://www.chess.com/game/live/tourney-${i}`,
+      end_time: nowUnix - (6 - i) * 1800,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      tournament: 'https://api.chess.com/pub/tournament/campus-open',
+      pgn: `[Tournament "https://www.chess.com/tournament/campus-open"]\n${roboticPgn}`,
+      accuracies: { white: 95.8, black: 81.4 },
+      white: { username: 'TourneyJumper', rating: 1340 + i * 15, result: 'win' },
+      black: { username: `TournOpp${i}`, rating: 1420 + i * 15, result: 'checkmated' },
+    });
+  }
+  const tourneyRep = buildScoutingReport({
+    username: 'tourneyjumper',
+    nowMs,
+    rawPlayer: { username: 'TourneyJumper', joined: joined2023 },
+    rawStats: { chess_rapid: { last: { rating: 1430 }, record: { win: 50, loss: 45, draw: 5 } } },
+    rawGames: tourneyShiftGames,
+  });
+  const shiftSig = tourneyRep.fairPlay?.signals.find((s) => s.id === 'tournament_shift');
+  assert(
+    tourneyRep.fairPlay?.sampleSummary.tournamentGamesCount === 6 &&
+      shiftSig !== undefined &&
+      shiftSig.score >= 70 &&
+      tourneyRep.last30Days.games[0].opponentAccuracy === 81.4,
+    `Tournament vs Casual self-baseline shift detects sudden tournament spike (shiftScore=${shiftSig?.score}/100, oppAcc=${tourneyRep.last30Days.games[0].opponentAccuracy}%)`
+  );
+
+  // Case H: Upgrade #4 Deep Fair-Play Stockfish Audit Aggregator (Smart Cheater vs Normal Human)
+  const smartCheaterAudit = summarizeDeepFairPlayAudits({
+    playerRating: 1350,
+    title: null,
+    gameAudits: [
+      {
+        gameId: 'g1',
+        url: 'https://www.chess.com/game/live/g1',
+        opponentUsername: 'Rival',
+        opponentRating: 1400,
+        playerRating: 1350,
+        timeClass: 'rapid',
+        moveCount: 32,
+        endTimeUnix: nowUnix,
+        movesAnalyzed: 12,
+        acpl: 12,
+        top1Rate: 83.3,
+        top2Rate: 91.7,
+        criticalMovesCount: 6,
+        criticalTop1Rate: 83.3,
+        criticalTop2Rate: 100,
+        behindMovesCount: 6,
+        behindAcpl: 10,
+        normalAcpl: 48,
+        comebackShiftDetected: true,
+        pauseBeforeCriticalTopCount: 3,
+        movePoints: Array.from({ length: 12 }, (_, idx) => ({
+          ply: idx * 2 + 11,
+          moveNumber: idx + 6,
+          san: 'Nf3',
+          thinkSec: idx < 6 ? 14.5 : 4.2,
+          cpLoss: idx < 10 ? 6 : 42,
+          winProbLoss: 1,
+          isCriticalPosition: idx < 6,
+          matchedTop1: idx < 10,
+          matchedTop2: idx < 11,
+          wasBehindBefore: idx < 6,
+        })),
+      },
+    ],
+  });
+  const normalHumanAudit = summarizeDeepFairPlayAudits({
+    playerRating: 1350,
+    title: null,
+    gameAudits: [
+      {
+        gameId: 'g2',
+        url: 'https://www.chess.com/game/live/g2',
+        opponentUsername: 'Friend',
+        opponentRating: 1340,
+        playerRating: 1350,
+        timeClass: 'rapid',
+        moveCount: 30,
+        endTimeUnix: nowUnix,
+        movesAnalyzed: 12,
+        acpl: 68,
+        top1Rate: 41.7,
+        top2Rate: 58.3,
+        criticalMovesCount: 5,
+        criticalTop1Rate: 20,
+        criticalTop2Rate: 40,
+        behindMovesCount: 2,
+        behindAcpl: null,
+        normalAcpl: 68,
+        comebackShiftDetected: false,
+        pauseBeforeCriticalTopCount: 0,
+        movePoints: Array.from({ length: 12 }, (_, idx) => ({
+          ply: idx * 2 + 11,
+          moveNumber: idx + 6,
+          san: 'Nf3',
+          thinkSec: idx % 2 === 0 ? 1.5 : 18.0,
+          cpLoss: idx < 5 ? 0 : 116,
+          winProbLoss: 6,
+          isCriticalPosition: idx < 5,
+          matchedTop1: idx === 0 || idx > 7,
+          matchedTop2: idx < 7,
+          wasBehindBefore: false,
+        })),
+      },
+    ],
+  });
+  assert(
+    smartCheaterAudit.deepLevel === 'high' &&
+      smartCheaterAudit.deepAnomalyScore >= 75 &&
+      normalHumanAudit.deepLevel === 'normal' &&
+      normalHumanAudit.deepAnomalyScore < 30,
+    `Deep Fair-Play Stockfish aggregator flags smart cheater (${smartCheaterAudit.deepAnomalyScore}/100, ${smartCheaterAudit.deepLevel}) while keeping normal human clean (${normalHumanAudit.deepAnomalyScore}/100)`
+  );
+
+  // Cherry-pick protection: a clean 1350 human's 4 best wins (~39 ACPL, 48% Top-1, 5/5 small-sample critical hits) must NOT false-positive!
+  const cherryPickedHumanAudit = summarizeDeepFairPlayAudits({
+    playerRating: 1350,
+    title: null,
+    gameAudits: [
+      {
+        gameId: 'g3',
+        url: 'https://www.chess.com/game/live/g3',
+        opponentUsername: 'SolidOpp',
+        opponentRating: 1355,
+        playerRating: 1350,
+        timeClass: 'rapid',
+        moveCount: 35,
+        endTimeUnix: nowUnix,
+        movesAnalyzed: 20,
+        acpl: 39.4,
+        top1Rate: 48,
+        top2Rate: 65,
+        criticalMovesCount: 5,
+        criticalTop1Rate: 100,
+        criticalTop2Rate: 100,
+        behindMovesCount: 0,
+        behindAcpl: null,
+        normalAcpl: 39.4,
+        comebackShiftDetected: false,
+        pauseBeforeCriticalTopCount: 1,
+        movePoints: Array.from({ length: 20 }, (_, idx) => ({
+          ply: idx * 2 + 11,
+          moveNumber: idx + 6,
+          san: 'Nf3',
+          thinkSec: idx % 3 === 0 ? 12.0 : 2.5,
+          cpLoss: idx < 10 ? 0 : 79,
+          winProbLoss: idx < 10 ? 0 : 5,
+          isCriticalPosition: idx < 5,
+          matchedTop1: idx < 10,
+          matchedTop2: idx < 13,
+          wasBehindBefore: false,
+        })),
+      },
+    ],
+  });
+  assert(
+    cherryPickedHumanAudit.deepLevel === 'normal' && cherryPickedHumanAudit.deepAnomalyScore < 30,
+    `Deep Fair-Play cherry-pick calibration keeps clean 1350 top-4 wins Normal (got ${cherryPickedHumanAudit.deepAnomalyScore}/100, ${cherryPickedHumanAudit.deepLevel})`
+  );
+
+  const deepMd = buildScoutingMarkdown(tourneyRep, null, null, smartCheaterAudit);
+  assert(
+    deepMd.includes('Deep Fair-Play Scan (Stockfish WASM)') &&
+      deepMd.includes('Posisi Kritis'),
+    'buildScoutingMarkdown exports Deep Fair-Play Stockfish Scan metrics cleanly'
   );
 }
 

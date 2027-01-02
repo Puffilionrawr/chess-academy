@@ -3,6 +3,7 @@ import type {
   AccuracySource,
   ChessComTimeClass,
   ColorSplitStat,
+  DeepFairPlayScanResult,
   GameOutcome,
   LocalGameReviewAccuracy,
   OpeningStat,
@@ -250,6 +251,7 @@ export interface RawChessComGame {
   time_class?: string;
   rules?: string;
   eco?: string;
+  tournament?: string;
   accuracies?: { white?: number; black?: number };
   white?: { username?: string; rating?: number; result?: string };
   black?: { username?: string; rating?: number; result?: string };
@@ -663,6 +665,21 @@ export function buildScoutingReport(params: {
         : typeof g.accuracies?.black === 'number'
         ? round1(g.accuracies.black)
         : null;
+    const opponentAccuracy =
+      playerColor === 'w'
+        ? typeof g.accuracies?.black === 'number'
+          ? round1(g.accuracies.black)
+          : null
+        : typeof g.accuracies?.white === 'number'
+        ? round1(g.accuracies.white)
+        : null;
+
+    const pgnTournamentMatch = g.pgn?.match(/\[Tournament\s+"([^"]+)"\]/i);
+    const pgnEventTournament = Boolean(
+      g.pgn && /\[Event\s+"[^"]*(tournament|arena|swiss|championship)[^"]*"\]/i.test(g.pgn)
+    );
+    const tournamentUrl = safeOptionalHttpsUrl(g.tournament ?? pgnTournamentMatch?.[1]);
+    const isTournament = Boolean(g.tournament || pgnTournamentMatch || pgnEventTournament);
 
     if (g.pgn) {
       setPgnMemory(dedupeKey, g.pgn);
@@ -691,7 +708,10 @@ export function buildScoutingReport(params: {
       openingName: opening.name,
       moveCount,
       playerAccuracy,
+      opponentAccuracy,
       accuracySource: playerAccuracy !== null ? 'chesscom' : null,
+      isTournament,
+      tournamentUrl,
       archiveUrl: g._archiveUrl,
       pgn: g.pgn,
     });
@@ -1583,6 +1603,9 @@ export function reconcileReportAccuracies(
       const localAcc = round1(
         g.playerColor === 'w' ? localHit.whiteAccuracy : localHit.blackAccuracy
       );
+      const localOppAcc = round1(
+        g.playerColor === 'w' ? localHit.blackAccuracy : localHit.whiteAccuracy
+      );
       if (inStatsSample) {
         accuracySum += localAcc;
         accuracyCount += 1;
@@ -1592,6 +1615,7 @@ export function reconcileReportAccuracies(
       return {
         ...g,
         playerAccuracy: localAcc,
+        opponentAccuracy: localOppAcc,
         accuracySource: 'engine' as AccuracySource,
         accuracyEngineLabel: localHit.engineLabel,
       };
@@ -1964,6 +1988,15 @@ export function buildScoutedGameFromRaw(
       ? round1(raw.accuracies.black)
       : null;
 
+  const officialOppAcc =
+    playerColor === 'w'
+      ? typeof raw.accuracies?.black === 'number'
+        ? round1(raw.accuracies.black)
+        : null
+      : typeof raw.accuracies?.white === 'number'
+      ? round1(raw.accuracies.white)
+      : null;
+
   const fallbackGameUrl = `https://www.chess.com/member/${encodeURIComponent(displayUsername.toLowerCase())}`;
   const gameUrl = safeHttpsUrl(raw.url, fallbackGameUrl);
   const id = gameUrl;
@@ -1987,9 +2020,22 @@ export function buildScoutedGameFromRaw(
       : localHit
       ? round1(playerColor === 'w' ? localHit.whiteAccuracy : localHit.blackAccuracy)
       : null;
+  const opponentAccuracy =
+    officialOppAcc !== null
+      ? officialOppAcc
+      : localHit
+      ? round1(playerColor === 'w' ? localHit.blackAccuracy : localHit.whiteAccuracy)
+      : null;
 
   const accuracySource: AccuracySource | null =
     officialAcc !== null ? 'chesscom' : localHit ? 'engine' : null;
+
+  const pgnTournamentMatch = raw.pgn?.match(/\[Tournament\s+"([^"]+)"\]/i);
+  const isTournament = Boolean(
+    raw.tournament ||
+      pgnTournamentMatch ||
+      (raw.pgn && /\[Event\s+"[^"]*(tournament|arena|swiss|championship)[^"]*"\]/i.test(raw.pgn))
+  );
 
   return {
     displayUsername,
@@ -2013,8 +2059,11 @@ export function buildScoutedGameFromRaw(
       openingName: opening.name,
       moveCount,
       playerAccuracy,
+      opponentAccuracy,
       accuracySource,
       accuracyEngineLabel: accuracySource === 'engine' ? localHit?.engineLabel : undefined,
+      isTournament,
+      tournamentUrl: safeOptionalHttpsUrl(raw.tournament ?? pgnTournamentMatch?.[1]),
       archiveUrl: archiveUrl ?? raw._archiveUrl,
       pgn: raw.pgn,
     },
@@ -2133,7 +2182,8 @@ function formatDateId(unixSec: number): string {
 export function buildScoutingMarkdown(
   report: ScoutingReport,
   aiAnalysis?: string | null,
-  stockfishScan?: StockfishPhaseScanResult | null
+  stockfishScan?: StockfishPhaseScanResult | null,
+  deepFairPlayScan?: DeepFairPlayScanResult | null
 ): string {
   const { profile, allTimeStats, last30Days, weaknesses } = report;
   const generatedDate = new Date(report.fetchedAtIso).toLocaleString('id-ID', {
@@ -2288,7 +2338,7 @@ export function buildScoutingMarkdown(
     );
     lines.push(`- **Ringkasan:** ${fp.headlineSummary}`);
     lines.push(
-      `- **Sampel Dianalisis:** ${fp.sampleSummary.statsGamesAnalyzed} game total, ${fp.sampleSummary.longGamesAnalyzed} partai panjang (>=20 langkah), ${fp.sampleSummary.accuracyGamesAnalyzed} partai berakurasi, ${fp.sampleSummary.clockGamesAnalyzed} partai Rapid/Blitz bertimestamp \`[%clk]\`.`
+      `- **Sampel Dianalisis:** ${fp.sampleSummary.statsGamesAnalyzed} game total, ${fp.sampleSummary.longGamesAnalyzed} partai panjang (>=20 langkah), ${fp.sampleSummary.accuracyGamesAnalyzed} partai berakurasi, ${fp.sampleSummary.clockGamesAnalyzed} partai Rapid/Blitz bertimestamp \`[%clk]\`, ${fp.sampleSummary.recaptureMovesAnalyzed} posisi rekap paksa, ${fp.sampleSummary.tournamentGamesCount} partai turnamen.`
     );
     lines.push('');
     lines.push('| Sinyal | Skor | Status | Metrik | Keterangan |');
@@ -2310,6 +2360,20 @@ export function buildScoutingMarkdown(
           }${fg.middlegameClockCv !== null ? ` · CV waktu ${fg.middlegameClockCv}` : ''}: ${fg.reasons.join('; ')}`
         );
       }
+    }
+    if (deepFairPlayScan) {
+      lines.push('');
+      lines.push('### Deep Fair-Play Scan (Stockfish WASM)');
+      lines.push('');
+      lines.push(
+        `- **Skor Anomali Engine:** **${deepFairPlayScan.deepAnomalyScore}/100** (${deepFairPlayScan.deepLevelLabel}) | **ACPL:** ${deepFairPlayScan.overallAcpl} | **Top-1:** ${deepFairPlayScan.overallTop1Rate}% | **Top-2:** ${deepFairPlayScan.overallTop2Rate}%`
+      );
+      if (deepFairPlayScan.criticalMovesTotal > 0) {
+        lines.push(
+          `- **Posisi Kritis Non-Rekap (Gap >= 1.5 pion):** ${deepFairPlayScan.criticalTop1Rate}% Top-1 / ${deepFairPlayScan.criticalTop2Rate}% Top-2 dari ${deepFairPlayScan.criticalMovesTotal} posisi kritis | **Lonjakan Comeback:** ${deepFairPlayScan.comebackShiftGamesCount} partai | **Jeda Panjang Sebelum Top-1 Kritis:** ${deepFairPlayScan.pauseSpikeHitsTotal}x`
+        );
+      }
+      lines.push(`- **Ringkasan Engine:** ${deepFairPlayScan.summaryText}`);
     }
     lines.push('');
     lines.push(`> **Disclaimer:** ${fp.disclaimer}`);
