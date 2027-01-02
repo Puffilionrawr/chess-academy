@@ -1080,7 +1080,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         </div>
 
         {/* Tournament Batch Scouting (kept mounted so Buka Dossier preserves batch state) */}
-        <div className={scoutingMode === 'tournament' ? 'no-print space-y-5' : 'hidden'}>
+        <div className={scoutingMode === 'tournament' ? 'space-y-5' : 'hidden'}>
           <TournamentBatchScoutingView
             onOpenDossier={handleOpenTournamentDossier}
             onOpenSettings={onOpenSettings}

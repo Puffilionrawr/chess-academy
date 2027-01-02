@@ -211,6 +211,22 @@
     page-break-inside: avoid;
   }
 
+  /* Allow large multi-page tables (e.g. Tournament Batch Scouting) to paginate cleanly across A4 pages */
+  .print-flow {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+    overflow: visible !important;
+  }
+
+  .print-report thead {
+    display: table-header-group;
+  }
+
+  .print-report tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
   .print-report h2,
   .print-report h3,
   .print-report h4,

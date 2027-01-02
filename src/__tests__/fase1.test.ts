@@ -14,7 +14,10 @@ import {
 } from '../utils/storage';
 import { formatChessComHttpErrorMessage } from '../services/chessComScouting';
 import { configureChessSfx, getChessSfxConfig } from '../services/chessSfx';
-import { parseTournamentParticipants } from '../utils/tournamentBatchParser';
+import {
+  buildTournamentResultsMarkdown,
+  parseTournamentParticipants,
+} from '../utils/tournamentBatchParser';
 
 describe('Phase 1 — Chess Clock (Time Control)', () => {
   it('provides all 6 standard time control presets with Tanpa Waktu default', () => {
@@ -143,5 +146,34 @@ describe('Phase 1 — Indonesian Chess.com HTTP Errors, SFX Config & WA Parser',
     expect(res.invalid.map((i) => i.rawCandidate)).toEqual(['Christiano Alexander']);
     expect(res.strippedPhoneLinesCount).toBe(1);
     expect(res.skippedEmptySlotsCount).toBe(1);
+  });
+
+  it('builds sanitized Markdown report for Tournament Batch Scouting', () => {
+    const md = buildTournamentResultsMarkdown({
+      rows: [
+        {
+          id: '1',
+          username: 'TheGreatTomo',
+          normalized: 'thegreattomo',
+          status: 'done',
+          fromCache: false,
+          anomalyIndex: 62,
+          fairPlayLevel: 'moderate',
+          fairPlayLevelLabel: 'Anomali Sedang',
+          isOfficiallyBanned: false,
+          eloRapid: 1500,
+          gamesCount: 150,
+          statusNote: 'Anomali Sedang',
+        },
+      ],
+      invalidItems: [
+        { id: 'inv-1', rawCandidate: 'Christiano Alexander', reason: 'Mengandung spasi', lineNumber: 3 },
+      ],
+      threshold: 50,
+      generatedAtIso: '2027-01-03T00:45:00Z',
+    });
+    expect(md).toContain('# Laporan Screening Turnamen Chess.com');
+    expect(md).toContain('| 1 | TheGreatTomo | **62%** | Anomali Sedang | 1500 | 150 |');
+    expect(md).toContain('Christiano Alexander');
   });
 });

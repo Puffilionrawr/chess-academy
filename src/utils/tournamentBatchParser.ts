@@ -464,3 +464,128 @@ export function buildTournamentResultsCsv(params: {
 
   return csvLines.join('\r\n');
 }
+
+function escapeMarkdownCell(value: string | number | null | undefined): string {
+  const raw = value === null || value === undefined ? '-' : String(value);
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .replace(/[<>]/g, '')
+    .trim() || '-';
+}
+
+/**
+ * Builds a clean, structured Markdown (.md) tournament screening report containing
+ * executive summary, detected accounts (>= threshold), full sorted results table,
+ * manual-check items, and fair-play disclaimer (zero raw input / phone leakage).
+ */
+export function buildTournamentResultsMarkdown(params: {
+  rows: TournamentBatchAccountRow[];
+  invalidItems: ParsedTournamentInvalidItem[];
+  threshold: number;
+  generatedAtIso?: string;
+}): string {
+  const { rows, invalidItems, threshold, generatedAtIso } = params;
+  const stamp = generatedAtIso ?? new Date().toISOString();
+
+  const sortedAll = [...rows].sort((a, b) => {
+    if (a.isOfficiallyBanned !== b.isOfficiallyBanned) {
+      return a.isOfficiallyBanned ? -1 : 1;
+    }
+    const aScore = a.anomalyIndex ?? -1;
+    const bScore = b.anomalyIndex ?? -1;
+    if (bScore !== aScore) return bScore - aScore;
+    return a.username.localeCompare(b.username);
+  });
+
+  const detected = sortedAll.filter(
+    (r) =>
+      (r.status === 'done' && r.anomalyIndex !== null && r.anomalyIndex >= threshold) ||
+      r.isOfficiallyBanned
+  );
+
+  const manualFailed = sortedAll.filter(
+    (r) =>
+      r.status === 'not_found_404' ||
+      r.status === 'closed_410' ||
+      r.status === 'forbidden_403' ||
+      r.status === 'rate_limited_429' ||
+      r.status === 'insufficient_data' ||
+      r.status === 'error'
+  );
+
+  const lines: string[] = [];
+  lines.push('# Laporan Screening Turnamen Chess.com — Karsa Catur');
+  lines.push('');
+  lines.push(`- **Waktu Pembuatan:** ${stamp}`);
+  lines.push(`- **Ambang Batas Indeks Anomali:** >= ${threshold}%`);
+  lines.push(`- **Total Akun Valid Diproses:** ${sortedAll.length}`);
+  lines.push(`- **Terdeteksi (>= ${threshold}% / Fair Play Ban):** ${detected.length}`);
+  lines.push(`- **Gagal / Perlu Cek Manual:** ${manualFailed.length + invalidItems.length}`);
+  lines.push('');
+
+  lines.push(`## 1. Akun Terdeteksi (Indeks Anomali >= ${threshold}%)`);
+  lines.push('');
+  if (detected.length === 0) {
+    lines.push(`Tidak ada akun yang memenuhi ambang batas Indeks Anomali >= ${threshold}%.`);
+  } else {
+    lines.push('| No | Username | Indeks Anomali | Kategori | Elo Rapid | Game | Catatan |');
+    lines.push('| ---: | :--- | ---: | :--- | ---: | ---: | :--- |');
+    detected.forEach((r, idx) => {
+      const scoreText = r.anomalyIndex !== null ? `${r.anomalyIndex}%` : '-';
+      const cat = r.isOfficiallyBanned
+        ? 'Ditutup Resmi Fair Play'
+        : r.fairPlayLevelLabel ?? r.status;
+      lines.push(
+        `| ${idx + 1} | ${escapeMarkdownCell(r.username)} | **${scoreText}** | ${escapeMarkdownCell(
+          cat
+        )} | ${escapeMarkdownCell(r.eloRapid)} | ${r.gamesCount} | ${escapeMarkdownCell(
+          r.statusNote
+        )} |`
+      );
+    });
+  }
+  lines.push('');
+
+  lines.push('## 2. Daftar Lengkap Hasil Screening');
+  lines.push('');
+  if (sortedAll.length === 0) {
+    lines.push('Belum ada akun valid yang diproses.');
+  } else {
+    lines.push('| No | Username | Indeks Anomali | Elo Rapid | Game | Status |');
+    lines.push('| ---: | :--- | ---: | ---: | ---: | :--- |');
+    sortedAll.forEach((r, idx) => {
+      const scoreText = r.anomalyIndex !== null ? `${r.anomalyIndex}%` : '-';
+      const gamesText = r.status === 'done' || r.status === 'insufficient_data' ? String(r.gamesCount) : '-';
+      lines.push(
+        `| ${idx + 1} | ${escapeMarkdownCell(r.username)} | ${scoreText} | ${escapeMarkdownCell(
+          r.eloRapid
+        )} | ${gamesText} | ${escapeMarkdownCell(r.statusNote)} |`
+      );
+    });
+  }
+  lines.push('');
+
+  if (manualFailed.length > 0 || invalidItems.length > 0) {
+    lines.push('## 3. Gagal Diproses / Perlu Cek Manual');
+    lines.push('');
+    for (const r of manualFailed) {
+      lines.push(`- \`${escapeMarkdownCell(r.username)}\` — ${escapeMarkdownCell(r.statusNote)}`);
+    }
+    for (const inv of invalidItems) {
+      lines.push(
+        `- \`${escapeMarkdownCell(inv.rawCandidate)}\` — Format tidak valid (baris ${
+          inv.lineNumber
+        }: ${escapeMarkdownCell(inv.reason)})`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push('---');
+  lines.push(
+    '_Catatan Fair Play: Indeks Anomali Statistik dihitung menggunakan algoritma yang sama dengan Single Scouting Karsa Catur untuk membantu screening awal panitia turnamen. Skor ini bukan bukti pasti kecurangan; verifikasi manual melalui Review Partai & Deep Fair-Play Scan tetap diwajibkan sebelum menjatuhkan sanksi._'
+  );
+
+  return lines.join('\n');
+}

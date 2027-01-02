@@ -10,12 +10,14 @@ import {
   Edit3,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   FileUp,
   Info,
   LayoutList,
   Loader2,
   Pause,
   Play,
+  Printer,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -43,6 +45,7 @@ import {
   type ParsedTournamentValidItem,
   type TournamentBatchAccountRow,
   buildTournamentResultsCsv,
+  buildTournamentResultsMarkdown,
   buildTournamentWhatsAppSummary,
   parseTournamentParticipants,
   validateChessComUsernameCandidate,
@@ -775,6 +778,24 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
     URL.revokeObjectURL(url);
   };
 
+  const handleExportMarkdown = () => {
+    const md = buildTournamentResultsMarkdown({ rows, invalidItems, threshold });
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `scouting-turnamen-${dateStamp}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPdf = () => {
+    window.print();
+  };
+
   const progressPct =
     progressTotal > 0 ? Math.min(100, Math.round((progressDone / progressTotal) * 100)) : 0;
 
@@ -782,8 +803,8 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
 
   return (
     <div className="space-y-5">
-      {/* Input & Smart Auto-Parser Card */}
-      <div className="ui-surface border rounded-2xl p-5 space-y-4">
+      {/* Input & Smart Auto-Parser Card (strictly hidden in print/PDF so raw lists & phone numbers never print) */}
+      <div className="no-print ui-surface border rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
@@ -1273,9 +1294,23 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
 
       {/* Results & Instant Filtering Panel */}
       {hasAnyResults && (
-        <div className="ui-surface border rounded-2xl overflow-hidden">
-          {/* Threshold Controls + Export Bar */}
-          <div className="p-4 sm:p-5 border-b border-slate-800 space-y-4">
+        <div className="ui-surface print-flow border rounded-2xl overflow-hidden">
+          {/* Print-Only Clean A4 Committee Header */}
+          <div className="print-only p-5 border-b border-slate-300 space-y-2">
+            <div className="text-lg font-extrabold text-slate-900">
+              Laporan Screening Turnamen Chess.com — Karsa Catur
+            </div>
+            <div className="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+              <span>Dicetak: {new Date().toLocaleString('id-ID')}</span>
+              <span>Ambang Batas: &ge; {threshold}%</span>
+              <span>Diproses: {sortedAllRows.length} akun</span>
+              <span>Terdeteksi (&ge; {threshold}%): {detectedRows.length}</span>
+              <span>Cek Manual: {manualTabTotalCount}</span>
+            </div>
+          </div>
+
+          {/* Threshold Controls + Export Bar (Hidden in Print) */}
+          <div className="no-print p-4 sm:p-5 border-b border-slate-800 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               {/* Threshold Slider & Input */}
               <div className="flex-1 space-y-2">
@@ -1357,10 +1392,30 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
                   type="button"
                   disabled={rows.length === 0 && invalidItems.length === 0}
                   onClick={handleExportCsv}
-                  className="px-3.5 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-45"
+                  className="px-3 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-45"
                 >
                   <Download className="w-3.5 h-3.5 text-accent" />
-                  Export CSV
+                  CSV
+                </button>
+                <button
+                  type="button"
+                  disabled={rows.length === 0 && invalidItems.length === 0}
+                  onClick={handleExportMarkdown}
+                  data-tournament-export-md="true"
+                  className="px-3 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-45"
+                >
+                  <FileText className="w-3.5 h-3.5 text-accent" />
+                  Unduh .md
+                </button>
+                <button
+                  type="button"
+                  disabled={rows.length === 0 && invalidItems.length === 0}
+                  onClick={handleExportPdf}
+                  data-tournament-export-pdf="true"
+                  className="px-3 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-45"
+                >
+                  <Printer className="w-3.5 h-3.5 text-accent" />
+                  Ekspor PDF
                 </button>
               </div>
             </div>
@@ -1432,8 +1487,8 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
             </div>
           </div>
 
-          {/* Table Content */}
-          <div className="overflow-x-auto">
+          {/* Interactive Screen Table Content (hidden in print in favor of full structured A4 table below) */}
+          <div className="no-print overflow-x-auto">
             {activeTableRows.length === 0 && !(resultTab === 'manual' && invalidItems.length > 0) ? (
               <div className="p-8 text-center space-y-2">
                 <Info className="w-6 h-6 text-slate-500 mx-auto" />
@@ -1603,6 +1658,91 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
                 </tbody>
               </table>
             )}
+          </div>
+
+          {/* Print-Only Complete Multi-Page A4 Table (Detected highlight + Full results + Invalid items) */}
+          <div className="print-only p-4 space-y-5">
+            {detectedRows.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  1. Akun Terdeteksi (Indeks Anomali &ge; {threshold}%)
+                </h3>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-400 text-slate-700">
+                      <th className="py-1.5 pr-2">No</th>
+                      <th className="py-1.5 pr-2">Username</th>
+                      <th className="py-1.5 pr-2 text-right">Indeks Anomali</th>
+                      <th className="py-1.5 pr-2 text-right">Elo Rapid</th>
+                      <th className="py-1.5 pr-2 text-right">Game</th>
+                      <th className="py-1.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {detectedRows.map((row, idx) => (
+                      <tr key={`print-det-${row.id}`}>
+                        <td className="py-1.5 pr-2 font-mono">{idx + 1}</td>
+                        <td className="py-1.5 pr-2 font-mono font-bold">{row.username}</td>
+                        <td className="py-1.5 pr-2 text-right font-mono font-bold">
+                          {row.anomalyIndex !== null ? `${row.anomalyIndex}%` : '-'}
+                        </td>
+                        <td className="py-1.5 pr-2 text-right font-mono">
+                          {row.eloRapid !== null ? row.eloRapid : '-'}
+                        </td>
+                        <td className="py-1.5 pr-2 text-right font-mono">{row.gamesCount}</td>
+                        <td className="py-1.5">{row.statusNote}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                {detectedRows.length > 0 ? '2. ' : ''}Daftar Lengkap Hasil Screening ({sortedAllRows.length} Akun)
+              </h3>
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-400 text-slate-700">
+                    <th className="py-1.5 pr-2">No</th>
+                    <th className="py-1.5 pr-2">Username</th>
+                    <th className="py-1.5 pr-2 text-right">Indeks Anomali</th>
+                    <th className="py-1.5 pr-2 text-right">Elo Rapid</th>
+                    <th className="py-1.5 pr-2 text-right">Game</th>
+                    <th className="py-1.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {sortedAllRows.map((row, idx) => (
+                    <tr key={`print-all-${row.id}`}>
+                      <td className="py-1.5 pr-2 font-mono">{idx + 1}</td>
+                      <td className="py-1.5 pr-2 font-mono font-bold">{row.username}</td>
+                      <td className="py-1.5 pr-2 text-right font-mono font-bold">
+                        {row.anomalyIndex !== null ? `${row.anomalyIndex}%` : '-'}
+                      </td>
+                      <td className="py-1.5 pr-2 text-right font-mono">
+                        {row.eloRapid !== null ? row.eloRapid : '-'}
+                      </td>
+                      <td className="py-1.5 pr-2 text-right font-mono">
+                        {row.status === 'done' || row.status === 'insufficient_data' ? row.gamesCount : '-'}
+                      </td>
+                      <td className="py-1.5">{row.statusNote}</td>
+                    </tr>
+                  ))}
+                  {invalidItems.map((inv, idx) => (
+                    <tr key={`print-inv-${inv.id}`}>
+                      <td className="py-1.5 pr-2 font-mono">{sortedAllRows.length + idx + 1}</td>
+                      <td className="py-1.5 pr-2 font-mono">{inv.rawCandidate}</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">-</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">-</td>
+                      <td className="py-1.5 pr-2 text-right font-mono">-</td>
+                      <td className="py-1.5">Format tidak valid: {inv.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {/* Fair-Play Disclaimer Footer */}

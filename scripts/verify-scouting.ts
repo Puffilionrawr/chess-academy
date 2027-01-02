@@ -16,6 +16,7 @@ import {
 import {
   type TournamentBatchAccountRow,
   buildTournamentResultsCsv,
+  buildTournamentResultsMarkdown,
   buildTournamentWhatsAppSummary,
   parseTournamentParticipants,
   validateChessComUsernameCandidate,
@@ -1343,6 +1344,27 @@ assert(
       csvOut.includes('SuspectAlpha,74,Anomali Tinggi,1820,42,Anomali Tinggi') &&
       csvOut.includes(`"'=CMD(""calc"")"`),
     'buildTournamentResultsCsv generates RFC-4180 CSV with Excel formula-injection neutralization'
+  );
+
+  const mdOut = buildTournamentResultsMarkdown({
+    rows: sampleBatchRows,
+    invalidItems: [
+      { id: 'inv-1', rawCandidate: 'Bad|Name<script>', reason: 'Karakter tidak valid', lineNumber: 4 },
+    ],
+    threshold: 50,
+    generatedAtIso: '2027-01-03T00:45:00Z',
+  });
+  assert(
+    mdOut.includes('# Laporan Screening Turnamen Chess.com — Karsa Catur') &&
+      mdOut.includes('## 1. Akun Terdeteksi (Indeks Anomali >= 50%)') &&
+      mdOut.includes('| 1 | SuspectAlpha | **74%** | Anomali Tinggi | 1820 | 42 |') &&
+      mdOut.includes('## 2. Daftar Lengkap Hasil Screening') &&
+      mdOut.includes('## 3. Gagal Diproses / Perlu Cek Manual') &&
+      mdOut.includes('GhostUser404') &&
+      mdOut.includes('Bad\\|Namescript') &&
+      !mdOut.includes('<script>') &&
+      mdOut.includes('Catatan Fair Play'),
+    'buildTournamentResultsMarkdown exports clean sanitized Markdown tables, manual checks, and disclaimer'
   );
 
   // Proxy URL validation & rewriting
