@@ -8,11 +8,169 @@ export interface AnalyzedAudioTrack {
   waveformPeaks: number[];
   /** Auto-estimated energy jump timestamp in seconds */
   suggestedBeatDropSec: number;
+  /** Detected bass/kick beat timestamps across the track (seconds) */
+  beatTimesSec: number[];
+  /** Estimated tempo in BPM */
+  estimatedBpm: number;
+}
+
+/**
+ * Pure PCM bass-onset beat-grid detector (40–180 Hz single-pole low-pass + positive energy flux).
+ * Extracts both the sharpest drop point and an array of rhythmic kick timestamps for beat-quantized cuts.
+ */
+export function detectAudioBeatsFromPcm(
+  samples: Float32Array,
+  sampleRate: number
+): {
+  waveformPeaks: number[];
+  suggestedBeatDropSec: number;
+  beatTimesSec: number[];
+  estimatedBpm: number;
+} {
+  const durationSec = samples.length / Math.max(1, sampleRate);
+  const numBars = 80;
+  const samplesPerBar = Math.max(1, Math.floor(samples.length / numBars));
+  const rawRms: number[] = [];
+  let maxRms = 0.0001;
+
+  for (let i = 0; i < numBars; i++) {
+    const start = i * samplesPerBar;
+    const end = Math.min(samples.length, start + samplesPerBar);
+    let sumSq = 0;
+    const stride = Math.max(1, Math.floor((end - start) / 256));
+    let count = 0;
+    for (let s = start; s < end; s += stride) {
+      const v = samples[s];
+      sumSq += v * v;
+      count++;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, count));
+    rawRms.push(rms);
+    if (rms > maxRms) maxRms = rms;
+  }
+
+  const waveformPeaks = rawRms.map((v) => Math.min(1, v / maxRms));
+
+  // Hop-based low-passed bass energy envelope (20ms hops) for kick/bass onset detection
+  const hopSec = 0.02;
+  const hopSamples = Math.max(1, Math.floor(sampleRate * hopSec));
+  const totalHops = Math.floor(samples.length / hopSamples);
+  const lpCutoffHz = 165;
+  const dt = 1 / Math.max(1, sampleRate);
+  const rc = 1 / (2 * Math.PI * lpCutoffHz);
+  const alpha = dt / (rc + dt);
+
+  const bassEnergy = new Float32Array(totalHops);
+  let lpState = 0;
+  let maxBass = 0.0001;
+
+  for (let h = 0; h < totalHops; h++) {
+    const start = h * hopSamples;
+    const end = Math.min(samples.length, start + hopSamples);
+    let sumSq = 0;
+    for (let s = start; s < end; s++) {
+      lpState += alpha * (samples[s] - lpState);
+      sumSq += lpState * lpState;
+    }
+    const e = Math.sqrt(sumSq / Math.max(1, end - start));
+    bassEnergy[h] = e;
+    if (e > maxBass) maxBass = e;
+  }
+
+  // Positive flux onset strength
+  const flux = new Float32Array(totalHops);
+  for (let h = 1; h < totalHops; h++) {
+    const diff = bassEnergy[h] - bassEnergy[h - 1];
+    flux[h] = diff > 0 ? diff / maxBass : 0;
+  }
+
+  // Adaptive local threshold peak picking (min spacing 0.30s -> max 200 BPM)
+  const minPeakGapHops = Math.max(1, Math.round(0.3 / hopSec));
+  const localWinHops = Math.max(4, Math.round(0.6 / hopSec));
+  const beatTimesSec: number[] = [];
+  let lastBeatHop = -minPeakGapHops;
+
+  for (let h = 2; h < totalHops - 2; h++) {
+    const cur = flux[h];
+    if (cur < 0.055) continue;
+    if (cur < flux[h - 1] || cur < flux[h + 1]) continue;
+    if (h - lastBeatHop < minPeakGapHops) continue;
+
+    let localSum = 0;
+    let localCount = 0;
+    const wStart = Math.max(0, h - localWinHops);
+    const wEnd = Math.min(totalHops - 1, h + localWinHops);
+    for (let k = wStart; k <= wEnd; k++) {
+      localSum += flux[k];
+      localCount++;
+    }
+    const localAvg = localSum / Math.max(1, localCount);
+    if (cur > localAvg * 1.55 + 0.03) {
+      beatTimesSec.push(Number((h * hopSec).toFixed(3)));
+      lastBeatHop = h;
+    }
+  }
+
+  // Estimate BPM from median inter-onset interval (clamped 75..175 BPM)
+  let estimatedBpm = 124;
+  if (beatTimesSec.length >= 4) {
+    const intervals: number[] = [];
+    for (let i = 1; i < beatTimesSec.length; i++) {
+      let gap = beatTimesSec[i] - beatTimesSec[i - 1];
+      while (gap > 0.85) gap *= 0.5;
+      while (gap < 0.34) gap *= 2;
+      intervals.push(gap);
+    }
+    intervals.sort((a, b) => a - b);
+    const medianGap = intervals[Math.floor(intervals.length / 2)] || 0.48;
+    estimatedBpm = Math.max(75, Math.min(175, Math.round(60 / medianGap)));
+  }
+
+  // Estimate beat drop: largest sustained upward bass jump inside first 24 seconds
+  const searchLimitHop = Math.min(totalHops - 12, Math.floor(Math.min(durationSec * 0.78, 24) / hopSec));
+  let bestJump = 0;
+  let bestDropSec = Math.min(4.2, Math.max(1.5, durationSec * 0.22));
+  const startSearchHop = Math.min(searchLimitHop, Math.floor(0.8 / hopSec));
+
+  for (let h = startSearchHop; h < searchLimitHop; h += 2) {
+    let before = 0;
+    let after = 0;
+    const span = 12; // 240ms window
+    for (let k = 1; k <= span; k++) {
+      before += bassEnergy[Math.max(0, h - k)];
+      after += bassEnergy[Math.min(totalHops - 1, h + k)];
+    }
+    const beforeAvg = before / span;
+    const afterAvg = after / span;
+    const jump = (afterAvg - beforeAvg) * (afterAvg / maxBass);
+    if (jump > bestJump) {
+      bestJump = jump;
+      bestDropSec = h * hopSec;
+    }
+  }
+
+  // Snap suggestedBeatDropSec to closest detected beat onset within 0.25s if present
+  let snappedDrop = bestDropSec;
+  let closestDist = 0.25;
+  for (const bt of beatTimesSec) {
+    const d = Math.abs(bt - bestDropSec);
+    if (d < closestDist) {
+      closestDist = d;
+      snappedDrop = bt;
+    }
+  }
+
+  return {
+    waveformPeaks,
+    suggestedBeatDropSec: Number(snappedDrop.toFixed(2)),
+    beatTimesSec,
+    estimatedBpm,
+  };
 }
 
 /**
  * Decodes a user-selected local audio file (MP3, WAV, OGG, M4A) via Web Audio API,
- * computes an 80-bar waveform preview, and detects the sharpest RMS beat-drop jump.
+ * computes an 80-bar waveform preview, detects BPM + bass beat-grid, and estimates beat drop.
  */
 export async function decodeAndAnalyzeAudioFile(file: File): Promise<AnalyzedAudioTrack> {
   const arrayBuffer = await file.arrayBuffer();
@@ -23,63 +181,16 @@ export async function decodeAndAnalyzeAudioFile(file: File): Promise<AnalyzedAud
   try {
     const buffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
     const channel = buffer.getChannelData(0);
-    const numBars = 80;
-    const samplesPerBar = Math.max(1, Math.floor(channel.length / numBars));
-    const rawRms: number[] = [];
-    let maxRms = 0.0001;
-
-    for (let i = 0; i < numBars; i++) {
-      const start = i * samplesPerBar;
-      const end = Math.min(channel.length, start + samplesPerBar);
-      let sumSq = 0;
-      const stride = Math.max(1, Math.floor((end - start) / 256));
-      let count = 0;
-      for (let s = start; s < end; s += stride) {
-        const v = channel[s];
-        sumSq += v * v;
-        count++;
-      }
-      const rms = Math.sqrt(sumSq / Math.max(1, count));
-      rawRms.push(rms);
-      if (rms > maxRms) maxRms = rms;
-    }
-
-    const waveformPeaks = rawRms.map((v) => Math.min(1, v / maxRms));
-
-    // Estimate beat drop: largest upward energy jump within first 22 seconds (ignoring first 0.8s)
-    const searchLimitSec = Math.min(buffer.duration * 0.78, 22);
-    const winSamples = Math.max(1, Math.floor(buffer.sampleRate * 0.25));
-    const stepSamples = Math.max(1, Math.floor(buffer.sampleRate * 0.1));
-    const maxSample = Math.min(channel.length - winSamples, Math.floor(searchLimitSec * buffer.sampleRate));
-
-    let bestJump = 0;
-    let bestDropSec = Math.min(4.2, Math.max(1.5, buffer.duration * 0.22));
-    let prevEnergy = 0.02;
-
-    for (let pos = Math.floor(buffer.sampleRate * 0.8); pos < maxSample; pos += stepSamples) {
-      let sumSq = 0;
-      const stride = Math.max(1, Math.floor(winSamples / 180));
-      let n = 0;
-      for (let k = pos; k < pos + winSamples; k += stride) {
-        const v = channel[k];
-        sumSq += v * v;
-        n++;
-      }
-      const energy = Math.sqrt(sumSq / Math.max(1, n));
-      const jump = (energy - prevEnergy) * (energy / (maxRms + 0.001));
-      if (jump > bestJump) {
-        bestJump = jump;
-        bestDropSec = pos / buffer.sampleRate;
-      }
-      prevEnergy = prevEnergy * 0.75 + energy * 0.25;
-    }
+    const analysis = detectAudioBeatsFromPcm(channel, buffer.sampleRate);
 
     return {
       fileName: file.name,
       durationSec: buffer.duration,
       buffer,
-      waveformPeaks,
-      suggestedBeatDropSec: Number(bestDropSec.toFixed(2)),
+      waveformPeaks: analysis.waveformPeaks,
+      suggestedBeatDropSec: analysis.suggestedBeatDropSec,
+      beatTimesSec: analysis.beatTimesSec,
+      estimatedBpm: analysis.estimatedBpm,
     };
   } finally {
     await ctx.close().catch(() => undefined);
@@ -90,7 +201,6 @@ function createNoiseBuffer(ctx: BaseAudioContext, durationSec: number): AudioBuf
   const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
-  // Deterministic LCG noise so offline render & live preview match closely
   let seed = 133791;
   for (let i = 0; i < length; i++) {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -109,42 +219,40 @@ function scheduleMoveClick(
 ): void {
   const t = Math.max(0.001, atSec);
 
-  // Woody body thud
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = 'triangle';
-  const startFreq = isCapture ? 210 : 175;
+  const startFreq = isCapture ? 220 : 180;
   osc.frequency.setValueAtTime(startFreq, t);
-  osc.frequency.exponentialRampToValueAtTime(isCapture ? 52 : 68, t + (isCapture ? 0.13 : 0.08));
+  osc.frequency.exponentialRampToValueAtTime(isCapture ? 48 : 66, t + (isCapture ? 0.14 : 0.08));
 
-  const peak = Math.min(0.85, (isCapture ? 0.55 : 0.34) * (0.65 + intensity * 0.5));
+  const peak = Math.min(0.88, (isCapture ? 0.58 : 0.35) * (0.65 + intensity * 0.5));
   gain.gain.setValueAtTime(0.0001, t);
   gain.gain.linearRampToValueAtTime(peak, t + 0.004);
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + (isCapture ? 0.15 : 0.095));
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + (isCapture ? 0.16 : 0.095));
 
   osc.connect(gain);
   gain.connect(dest);
   osc.start(t);
   osc.stop(t + 0.18);
 
-  // Crisp snap transient
   const noise = ctx.createBufferSource();
   noise.buffer = noiseBuf;
   const filter = ctx.createBiquadFilter();
   filter.type = 'bandpass';
-  filter.frequency.setValueAtTime(isCapture ? 1850 : 1350, t);
+  filter.frequency.setValueAtTime(isCapture ? 1950 : 1400, t);
   filter.Q.setValueAtTime(1.6, t);
 
   const nGain = ctx.createGain();
   nGain.gain.setValueAtTime(0.0001, t);
-  nGain.gain.linearRampToValueAtTime(isCapture ? 0.34 : 0.18, t + 0.002);
-  nGain.gain.exponentialRampToValueAtTime(0.0001, t + (isCapture ? 0.065 : 0.035));
+  nGain.gain.linearRampToValueAtTime(isCapture ? 0.38 : 0.18, t + 0.002);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, t + (isCapture ? 0.075 : 0.035));
 
   noise.connect(filter);
   filter.connect(nGain);
   nGain.connect(dest);
   noise.start(t);
-  noise.stop(t + 0.08);
+  noise.stop(t + 0.09);
 }
 
 function scheduleCheckPing(ctx: BaseAudioContext, dest: AudioNode, atSec: number): void {
@@ -165,20 +273,20 @@ function scheduleCheckPing(ctx: BaseAudioContext, dest: AudioNode, atSec: number
 
 function scheduleBrilliantShimmer(ctx: BaseAudioContext, dest: AudioNode, atSec: number): void {
   const t = Math.max(0.001, atSec);
-  const notes = [587.33, 880, 1174.66]; // D5, A5, D6 shimmer chord
+  const notes = [587.33, 880, 1174.66, 1760];
   notes.forEach((freq, idx) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    const start = t + idx * 0.032;
+    const start = t + idx * 0.028;
     osc.frequency.setValueAtTime(freq, start);
     gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.linearRampToValueAtTime(0.14, start + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.45);
+    gain.gain.linearRampToValueAtTime(0.13, start + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.48);
     osc.connect(gain);
     gain.connect(dest);
     osc.start(start);
-    osc.stop(start + 0.48);
+    osc.stop(start + 0.5);
   });
 }
 
@@ -188,7 +296,7 @@ function schedulePreDropRiser(
   dropSec: number,
   noiseBuf: AudioBuffer
 ): void {
-  const dur = Math.min(0.65, Math.max(0.15, dropSec - 0.05));
+  const dur = Math.min(0.75, Math.max(0.18, dropSec - 0.05));
   const start = Math.max(0.001, dropSec - dur);
 
   const noise = ctx.createBufferSource();
@@ -197,13 +305,13 @@ function schedulePreDropRiser(
 
   const filter = ctx.createBiquadFilter();
   filter.type = 'bandpass';
-  filter.Q.setValueAtTime(3.2, start);
-  filter.frequency.setValueAtTime(220, start);
-  filter.frequency.exponentialRampToValueAtTime(3600, dropSec);
+  filter.Q.setValueAtTime(3.4, start);
+  filter.frequency.setValueAtTime(200, start);
+  filter.frequency.exponentialRampToValueAtTime(4200, dropSec);
 
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(0.28, dropSec - 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.32, dropSec - 0.01);
   gain.gain.linearRampToValueAtTime(0.0001, dropSec + 0.03);
 
   noise.connect(filter);
@@ -222,46 +330,40 @@ function scheduleSubBoom(
 ): void {
   const t = Math.max(0.001, atSec);
 
-  // Deep cinema bass drop
   const sub = ctx.createOscillator();
   const subGain = ctx.createGain();
   sub.type = 'sine';
-  sub.frequency.setValueAtTime(125, t);
-  sub.frequency.exponentialRampToValueAtTime(34, t + 0.55);
+  sub.frequency.setValueAtTime(132, t);
+  sub.frequency.exponentialRampToValueAtTime(32, t + 0.62);
 
   subGain.gain.setValueAtTime(0.0001, t);
-  subGain.gain.linearRampToValueAtTime(0.62 * power, t + 0.01);
-  subGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.82);
+  subGain.gain.linearRampToValueAtTime(0.68 * power, t + 0.01);
+  subGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
 
   sub.connect(subGain);
   subGain.connect(dest);
   sub.start(t);
-  sub.stop(t + 0.85);
+  sub.stop(t + 0.94);
 
-  // Low-passed crash impact
   const noise = ctx.createBufferSource();
   noise.buffer = noiseBuf;
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.setValueAtTime(2200, t);
-  lp.frequency.exponentialRampToValueAtTime(240, t + 0.5);
+  lp.frequency.setValueAtTime(2600, t);
+  lp.frequency.exponentialRampToValueAtTime(210, t + 0.55);
 
   const nGain = ctx.createGain();
   nGain.gain.setValueAtTime(0.0001, t);
-  nGain.gain.linearRampToValueAtTime(0.32 * power, t + 0.006);
-  nGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+  nGain.gain.linearRampToValueAtTime(0.36 * power, t + 0.006);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
 
   noise.connect(lp);
   lp.connect(nGain);
   nGain.connect(dest);
   noise.start(t);
-  noise.stop(t + 0.58);
+  noise.stop(t + 0.64);
 }
 
-/**
- * Schedules procedural chess edit SFX + optional user music onto ANY BaseAudioContext
- * starting at `originContextTime` for timeline offset `startOffsetSec`.
- */
 export function scheduleTimelineAudioGraph(params: {
   ctx: BaseAudioContext;
   destination: AudioNode;
@@ -287,7 +389,6 @@ export function scheduleTimelineAudioGraph(params: {
   master.connect(destination);
   activeNodes.push(master);
 
-  // 1. Optional user-uploaded music track
   if (userAudioBuffer && config.musicVolume > 0.005) {
     const remainingDur = Math.max(0.05, plan.totalDurationSec - startOffsetSec);
     const trackOffset = Math.max(0, config.musicOffsetSec + startOffsetSec);
@@ -315,16 +416,14 @@ export function scheduleTimelineAudioGraph(params: {
     }
   }
 
-  // 2. Procedural chess & cinematic SFX
   if (config.sfxVolume > 0.005) {
     const sfxBus = ctx.createGain();
     sfxBus.gain.value = Math.min(1, config.sfxVolume);
     sfxBus.connect(master);
     activeNodes.push(sfxBus);
 
-    const noiseBuf = createNoiseBuffer(ctx, 0.75);
+    const noiseBuf = createNoiseBuffer(ctx, 0.8);
 
-    // Pre-drop riser
     if (plan.dropTimeSec > startOffsetSec + 0.12) {
       schedulePreDropRiser(
         ctx,
@@ -348,10 +447,10 @@ export function scheduleTimelineAudioGraph(params: {
       );
 
       if (ev.isDropMove) {
-        scheduleSubBoom(ctx, sfxBus, at, noiseBuf, 0.9);
+        scheduleSubBoom(ctx, sfxBus, at, noiseBuf, 0.95);
       }
       if (ev.isClimaxMove && config.enableClimaxFx) {
-        scheduleSubBoom(ctx, sfxBus, at, noiseBuf, 1.08);
+        scheduleSubBoom(ctx, sfxBus, at, noiseBuf, 1.12);
         scheduleBrilliantShimmer(ctx, sfxBus, at + 0.04);
       } else if (ev.move.classification === 'brilliant') {
         scheduleBrilliantShimmer(ctx, sfxBus, at);
@@ -364,10 +463,6 @@ export function scheduleTimelineAudioGraph(params: {
   return activeNodes;
 }
 
-/**
- * Renders the complete stereo timeline mixdown offline (sample-accurate)
- * for direct AAC encoding in WebCodecs MP4 export.
- */
 export async function renderOfflineTimelineAudio(
   plan: MotionTimelinePlan,
   config: MotionEditConfig,
@@ -391,9 +486,6 @@ export async function renderOfflineTimelineAudio(
   return offline.startRendering();
 }
 
-/**
- * Live audio preview player synced to the Motion Studio playhead.
- */
 export class MotionPreviewAudioPlayer {
   private ctx: AudioContext | null = null;
   private isPlaying = false;

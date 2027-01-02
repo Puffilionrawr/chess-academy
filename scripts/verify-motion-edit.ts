@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Chess } from 'chess.js';
 import type { MoveRecord } from '../src/types/chess';
 import type { MotionPresetId } from '../src/types/motionEdit';
+import { detectAudioBeatsFromPcm } from '../src/services/motionAudioEngine';
 import {
   CURATED_SHOWCASE_SEEDS,
   MOTION_PRESET_LIST,
@@ -263,6 +264,50 @@ test('squareToBoardXZ flips orientation symmetrically & export resolutions are H
       assert.ok(res.fps === 30 || res.fps === 60);
     }
   }
+});
+
+test('detectAudioBeatsFromPcm extracts rhythmic bass beats + BPM + beat-grid quantization', () => {
+  const sr = 24000;
+  const durationSec = 8;
+  const samples = new Float32Array(sr * durationSec);
+  // Synthesize quiet buildup (0..3s) then strong 120 BPM (0.5s period) 80Hz bass kicks (3..8s)
+  for (let beatSec = 3.0; beatSec < 7.8; beatSec += 0.5) {
+    const startIdx = Math.floor(beatSec * sr);
+    const kickLen = Math.floor(0.09 * sr);
+    for (let k = 0; k < kickLen && startIdx + k < samples.length; k++) {
+      const env = Math.exp(-k / (0.025 * sr));
+      samples[startIdx + k] += Math.sin((2 * Math.PI * 80 * k) / sr) * env * 0.9;
+    }
+  }
+
+  const analysis = detectAudioBeatsFromPcm(samples, sr);
+  assert.equal(analysis.waveformPeaks.length, 80);
+  assert.ok(analysis.beatTimesSec.length >= 6, `Expected >=6 beats, got ${analysis.beatTimesSec.length}`);
+  assert.ok(
+    Math.abs(analysis.estimatedBpm - 120) <= 8,
+    `Expected ~120 BPM, got ${analysis.estimatedBpm}`
+  );
+  assert.ok(
+    Math.abs(analysis.suggestedBeatDropSec - 3.0) <= 0.35,
+    `Expected drop near 3.0s, got ${analysis.suggestedBeatDropSec}s`
+  );
+
+  // Verify multi-angle camera director + beatPump + captureBurst + kineticCallout
+  const src = buildShowcaseSource('opera-game');
+  const cfg = createDefaultMotionConfig(src, 'galactic-phonk');
+  cfg.audioBeatTimesSec = analysis.beatTimesSec;
+  cfg.beatDropSec = analysis.suggestedBeatDropSec;
+  const plan = buildMotionTimeline(src, cfg);
+
+  const uniqueShots = new Set(plan.events.map((e) => e.cameraShot));
+  assert.ok(uniqueShots.has('top-2d') && uniqueShots.has('drop-hero') && uniqueShots.has('climax-orbit'));
+  assert.ok(plan.beatGridSec.length >= 6);
+
+  const climaxSample = sampleTimelineAtTime(plan, cfg, plan.climaxTimeSec + 0.15);
+  assert.equal(climaxSample.camera.shotId, 'climax-orbit');
+  assert.ok(climaxSample.camera.dofStrength > 0.3, 'Climax shot should enable DoF bokeh');
+  assert.ok(climaxSample.captureBurst !== null, 'Climax should trigger 3D shatter shard burst');
+  assert.equal(climaxSample.kineticCallout?.word, 'CHECKMATE');
 });
 
 console.log(`\nAll ${passed} Motion Chess Edit Studio tests passed.`);

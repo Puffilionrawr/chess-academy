@@ -46,6 +46,7 @@ import type {
   MotionExportProgress,
   MotionExportResult,
   MotionPace,
+  MotionPieceStyle,
   MotionPresetId,
   MotionQualityPreset,
 } from '../types/motionEdit';
@@ -110,6 +111,10 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
     setSource(initialSource);
     setConfig((prev) => ({
       ...createDefaultMotionConfig(initialSource, prev.preset),
+      pieceStyle: prev.pieceStyle,
+      cinematicPostFx: prev.cinematicPostFx,
+      beatSyncEnabled: prev.beatSyncEnabled,
+      audioBeatTimesSec: prev.audioBeatTimesSec,
       aspectRatio: prev.aspectRatio,
       quality: prev.quality,
     }));
@@ -355,6 +360,10 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
     setSource(nextSource);
     setConfig((prev) => ({
       ...createDefaultMotionConfig(nextSource, nextPreset),
+      pieceStyle: prev.pieceStyle,
+      cinematicPostFx: prev.cinematicPostFx,
+      beatSyncEnabled: prev.beatSyncEnabled,
+      audioBeatTimesSec: prev.audioBeatTimesSec,
       aspectRatio: prev.aspectRatio,
       quality: prev.quality,
       beatDropSec: prev.beatDropSec,
@@ -379,6 +388,10 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
       setSource(parsed);
       setConfig((prev) => ({
         ...createDefaultMotionConfig(parsed, prev.preset),
+        pieceStyle: prev.pieceStyle,
+        cinematicPostFx: prev.cinematicPostFx,
+        beatSyncEnabled: prev.beatSyncEnabled,
+        audioBeatTimesSec: prev.audioBeatTimesSec,
         aspectRatio: prev.aspectRatio,
         quality: prev.quality,
         beatDropSec: prev.beatDropSec,
@@ -461,6 +474,7 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
         ...prev,
         musicOffsetSec: 0,
         beatDropSec: analyzed.suggestedBeatDropSec,
+        audioBeatTimesSec: analyzed.beatTimesSec,
       }));
     } catch {
       setAudioError(
@@ -475,7 +489,12 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
   const handleRemoveAudio = () => {
     setIsPlaying(false);
     setAudioTrack(null);
-    setConfig((prev) => ({ ...prev, beatDropSec: null, musicOffsetSec: 0 }));
+    setConfig((prev) => ({
+      ...prev,
+      beatDropSec: null,
+      audioBeatTimesSec: undefined,
+      musicOffsetSec: 0,
+    }));
   };
 
   const handleStartExport = async () => {
@@ -603,7 +622,11 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                   {config.aspectRatio}
                 </span>
                 <span className="px-2 py-0.5 rounded-full ui-surface-deep border border-slate-700 text-slate-400 font-mono">
-                  {isWebGLActive ? 'WebGL 3D' : '2D Canvas'}
+                  {isWebGLActive
+                    ? config.cinematicPostFx
+                      ? 'WebGL HDR + DoF'
+                      : 'WebGL 3D'
+                    : '2D Canvas'}
                 </span>
               </div>
               <div className="font-mono text-slate-300 flex items-center gap-2">
@@ -942,6 +965,44 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                 </div>
               </div>
 
+              {/* Piece 3D Style + Pace & Orientation */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-200 block">
+                  Model Bidak 3D (Pasca Beat-Drop)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'sculpted-3d',
+                        title: '3D Sculpted Staunton',
+                        desc: 'Bidak 3D fisik mengilap (ivory/obsidian) + bayangan nyata',
+                      },
+                      {
+                        id: 'relief-25d',
+                        title: '2.5D Metallic Relief',
+                        desc: 'Token logam berbevel + ikon Staunton tajam bergaya Chess.com',
+                      },
+                    ] as { id: MotionPieceStyle; title: string; desc: string }[]
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      data-motion-piece-style={st.id}
+                      onClick={() => setConfig((prev) => ({ ...prev, pieceStyle: st.id }))}
+                      className={`text-left p-2.5 rounded-xl border transition-all ${
+                        config.pieceStyle === st.id
+                          ? 'btn-accent-soft border-accent'
+                          : 'ui-surface-deep border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-white">{st.title}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{st.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Pace & Orientation */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -1023,18 +1084,23 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   {[
                     {
+                      key: 'cinematicPostFx' as const,
+                      label: 'HDR Bloom + DoF + Ink-Wash',
+                      checked: config.cinematicPostFx,
+                    },
+                    {
+                      key: 'enableClimaxFx' as const,
+                      label: 'Efek 3D Klimaks Skakmat',
+                      checked: config.enableClimaxFx,
+                    },
+                    {
                       key: 'showBadges' as const,
                       label: 'Badge !! / ! / ★',
                       checked: config.showBadges,
                     },
                     {
-                      key: 'enableClimaxFx' as const,
-                      label: 'Efek Klimaks Skakmat',
-                      checked: config.enableClimaxFx,
-                    },
-                    {
                       key: 'showTitleCard' as const,
-                      label: 'Tampilkan Judul',
+                      label: 'Tipografi Kinetik & Judul',
                       checked: config.showTitleCard,
                     },
                     {
@@ -1279,9 +1345,14 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                   <div className="rounded-xl ui-surface-deep border border-slate-700 p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-bold text-white truncate">{audioTrack.fileName}</span>
-                      <span className="font-mono text-slate-400 shrink-0">
-                        {formatSec(audioTrack.durationSec)}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
+                        <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+                          ~{audioTrack.estimatedBpm} BPM · {audioTrack.beatTimesSec.length} beat
+                        </span>
+                        <span className="text-slate-400">
+                          {formatSec(audioTrack.durationSec)}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Clickable 80-bar Waveform Beat-Drop Selector */}
@@ -1318,6 +1389,15 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                             key={i}
                             className="flex-1 bg-emerald-400/70 rounded-full"
                             style={{ height: `${Math.max(10, Math.round(peak * 90))}%` }}
+                          />
+                        ))}
+                        {audioTrack.beatTimesSec.slice(0, 64).map((bt, idx) => (
+                          <div
+                            key={idx}
+                            className="absolute bottom-0 w-px h-2.5 bg-amber-300/75 pointer-events-none"
+                            style={{
+                              left: `${Math.min(100, Math.max(0, (bt / audioTrack.durationSec) * 100))}%`,
+                            }}
                           />
                         ))}
                         {config.beatDropSec !== null && audioTrack.durationSec > 0 && (
@@ -1364,6 +1444,20 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                         >
                           Reset Tempo Alami
                         </button>
+                        <label className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={config.beatSyncEnabled}
+                            onChange={(e) =>
+                              setConfig((prev) => ({
+                                ...prev,
+                                beatSyncEnabled: e.target.checked,
+                              }))
+                            }
+                            className="accent-cyan-400 w-3.5 h-3.5"
+                          />
+                          Kunci Langkah ke Beat-Grid
+                        </label>
                       </div>
                     </div>
 

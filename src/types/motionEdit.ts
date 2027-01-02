@@ -12,6 +12,16 @@ export type MotionQualityPreset = 'hd-1080p60' | 'fast-720p30';
 
 export type MotionPace = 'hype' | 'balanced' | 'cinematic';
 
+export type MotionPieceStyle = 'sculpted-3d' | 'relief-25d';
+
+export type MotionCameraShotId =
+  | 'top-2d'
+  | 'drop-hero'
+  | 'dutch-left'
+  | 'dutch-right'
+  | 'low-sweep'
+  | 'climax-orbit';
+
 export interface MotionPresetMeta {
   id: MotionPresetId;
   name: string;
@@ -22,6 +32,7 @@ export interface MotionPresetMeta {
   referenceStyle: string;
   defaultPace: MotionPace;
   defaultShowcaseId: string;
+  defaultBpm: number;
 }
 
 export interface MotionEditMove {
@@ -64,6 +75,7 @@ export interface MotionEditSource {
 
 export interface MotionEditConfig {
   preset: MotionPresetId;
+  pieceStyle: MotionPieceStyle;
   aspectRatio: MotionAspectRatio;
   quality: MotionQualityPreset;
   orientation: PieceColor;
@@ -71,17 +83,23 @@ export interface MotionEditConfig {
   /** 1-based inclusive ply range into source.moves */
   startPly: number;
   endPly: number;
-  /** Optional beat-drop timestamp in seconds (from music track or manual alignment) */
+  /** Optional beat-drop timestamp in seconds (relative to timeline start) */
   beatDropSec: number | null;
+  /** Snap post-drop moves and visual pulses to detected audio beats */
+  beatSyncEnabled: boolean;
+  /** Optional detected bass-onset beat timestamps in seconds (track-relative) */
+  audioBeatTimesSec?: number[];
   /** Audio trim offset in seconds into uploaded music track */
   musicOffsetSec: number;
   /** Relative gain for uploaded music (0..1) */
   musicVolume: number;
   /** Relative gain for procedural chess & cinematic SFX (0..1) */
   sfxVolume: number;
+  /** Enable full WebGL HDR Bloom + Tilt-Shift DoF + Motion Blur + Ink-Wash shader */
+  cinematicPostFx: boolean;
   /** Show Chess.com-style eval badges (Book, !, ★, !!, ??) */
   showBadges: boolean;
-  /** Show match title banner at top */
+  /** Show intro title card & kinetic typography callouts */
   showTitleCard: boolean;
   /** Custom title override (falls back to source.title) */
   customTitle: string;
@@ -90,6 +108,14 @@ export interface MotionEditConfig {
   /** Show dramatic checkmate / finale shatter & energy FX */
   enableClimaxFx: boolean;
 }
+
+export type MotionBadgeType =
+  | 'book'
+  | 'brilliant'
+  | 'great'
+  | 'best'
+  | 'blunder'
+  | 'checkmate';
 
 export interface MotionTimelineEvent {
   /** Index inside sliced clip moves (0-based) */
@@ -103,7 +129,7 @@ export interface MotionTimelineEvent {
   endSec: number;
   /** Duration of piece travel animation */
   slideDurSec: number;
-  /** True if this move is the 2D -> 2.5D beat-drop trigger */
+  /** True if this move is the 2D -> 3D beat-drop trigger */
   isDropMove: boolean;
   /** True if this move is the dramatic finale / checkmate move */
   isClimaxMove: boolean;
@@ -111,15 +137,9 @@ export interface MotionTimelineEvent {
   impactIntensity: number;
   /** Badge to display upon landing (if showBadges is enabled) */
   badge: MotionBadgeType | null;
+  /** Camera angle assigned to this post-drop beat */
+  cameraShot: MotionCameraShotId;
 }
-
-export type MotionBadgeType =
-  | 'book'
-  | 'brilliant'
-  | 'great'
-  | 'best'
-  | 'blunder'
-  | 'checkmate';
 
 export interface MotionTimelinePlan {
   startFen: string;
@@ -130,12 +150,15 @@ export interface MotionTimelinePlan {
   totalDurationSec: number;
   dropClipIndex: number;
   climaxClipIndex: number;
+  /** Timeline-aligned bass beat timestamps used for live FOV/Bloom pump */
+  beatGridSec: number[];
 }
 
 export interface MotionCameraState {
-  /** 0 = flat top-down 2D, 1 = full 2.5D tilted perspective */
+  shotId: MotionCameraShotId;
+  /** 0 = flat top-down 2D, 1 = full 3D cinema perspective */
   perspectiveMix: number;
-  /** Camera pitch tilt in radians */
+  /** Camera pitch tilt in radians (0 = straight down, ~1.1 = low dramatic angle) */
   pitchRad: number;
   /** Dutch angle roll in radians */
   rollRad: number;
@@ -143,12 +166,34 @@ export interface MotionCameraState {
   yawRad: number;
   /** Zoom factor (> 1 punches closer to board) */
   zoom: number;
+  /** Vertical field-of-view in degrees (telephoto hero vs wide punch) */
+  fov: number;
   /** Board focus target in normalized board coordinates (-4..4) */
   focusX: number;
   focusZ: number;
   /** Screen-space camera shake offsets */
   shakeX: number;
   shakeY: number;
+  /** 0..1 Tilt-shift depth-of-field bokeh strength */
+  dofStrength: number;
+  /** 0..1 Radial whip/zoom motion blur intensity */
+  motionBlur: number;
+}
+
+export interface MotionKineticCallout {
+  word: string;
+  sub: string;
+  ageSec: number;
+  durationSec: number;
+  accent: 'cyan' | 'amber' | 'rose' | 'white';
+}
+
+export interface MotionCaptureBurst {
+  square: string;
+  ageSec: number;
+  seed: number;
+  color: PieceColor;
+  isClimax: boolean;
 }
 
 export interface MotionFrameSample {
@@ -165,18 +210,26 @@ export interface MotionFrameSample {
   sinceImpactSec: number;
   /** Last landed move (for persistent square highlight) */
   lastLandedEvent: MotionTimelineEvent | null;
-  /** 0..1 flash/ink-wash burst intensity right on the beat drop */
+  /** 0..1 flash burst intensity right on the beat drop */
   dropFlash: number;
+  /** 0..1 GLSL organic ink-wash transition wave around the beat drop */
+  inkWashProgress: number;
+  /** 0..1 expanding refractive shockwave wave on drop/impact/climax */
+  shockwaveWave: number;
   /** 0..1 tension riser intensity right before beat drop */
   preDropTension: number;
   /** 0..1 impact pulse right after each post-drop move lands */
   impactPulse: number;
+  /** 0..1 rhythmic kick/bass pulse synced to audio beat-grid or preset BPM */
+  beatPump: number;
   /** 0..1 climax progression starting at climax impact */
   climaxProgress: number;
-  /** 0..1 foreground fly-by piece sweep progress (galactic-phonk) */
+  /** 0..1 foreground 3D piece fly-by sweep progress */
   flybyProgress: number;
   /** Piece type & color used for foreground fly-by */
   flybyPiece: { type: PieceType; color: PieceColor } | null;
+  /** Active 3D capture / checkmate crystal shatter burst */
+  captureBurst: MotionCaptureBurst | null;
   /** Camera rig state */
   camera: MotionCameraState;
   /** Active badge overlay if within display window */
@@ -186,6 +239,8 @@ export interface MotionFrameSample {
     ageSec: number;
     opacity: number;
   } | null;
+  /** Kinetic typography callout burst */
+  kineticCallout: MotionKineticCallout | null;
   /** Square of king currently in check or checkmated */
   checkedKingSquare: string | null;
   /** True when the board is in checkmate at this frame */
