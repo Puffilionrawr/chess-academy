@@ -23,6 +23,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   Swords,
@@ -1267,6 +1268,251 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
               )}
             </div>
           )}
+
+          {/* 2B. FAIR-PLAY STATISTICAL ANOMALY SCREENING */}
+          {report.fairPlay && (() => {
+            const fp = report.fairPlay;
+            const levelTone =
+              fp.level === 'official_ban' || fp.level === 'high'
+                ? {
+                    border: 'border-rose-500/45',
+                    badge: 'bg-rose-500/20 border-rose-500/50 text-rose-200',
+                    bar: 'bg-rose-500',
+                    scoreText: 'text-rose-300',
+                    iconBox: 'bg-rose-500/15 border-rose-500/40 text-rose-300',
+                  }
+                : fp.level === 'moderate'
+                ? {
+                    border: 'border-amber-500/45',
+                    badge: 'bg-amber-500/20 border-amber-500/50 text-amber-200',
+                    bar: 'bg-amber-400',
+                    scoreText: 'text-amber-300',
+                    iconBox: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+                  }
+                : fp.level === 'watch'
+                ? {
+                    border: 'border-sky-500/40',
+                    badge: 'bg-sky-500/20 border-sky-500/45 text-sky-200',
+                    bar: 'bg-sky-400',
+                    scoreText: 'text-sky-300',
+                    iconBox: 'bg-sky-500/15 border-sky-500/40 text-sky-300',
+                  }
+                : fp.level === 'normal'
+                ? {
+                    border: 'border-emerald-500/35',
+                    badge: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200',
+                    bar: 'bg-emerald-400',
+                    scoreText: 'text-emerald-300',
+                    iconBox: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
+                  }
+                : {
+                    border: 'border-slate-700',
+                    badge: 'bg-slate-800 border-slate-600 text-slate-300',
+                    bar: 'bg-slate-500',
+                    scoreText: 'text-slate-300',
+                    iconBox: 'bg-slate-800 border-slate-700 text-slate-300',
+                  };
+
+            return (
+              <div
+                data-fairplay-panel="true"
+                data-fairplay-level={fp.level}
+                className={`ui-surface border ${levelTone.border} rounded-2xl p-5 space-y-4 print-card`}
+              >
+                <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${levelTone.iconBox}`}
+                    >
+                      {fp.level === 'normal' ? (
+                        <ShieldCheck className="w-5 h-5" />
+                      ) : fp.level === 'official_ban' || fp.level === 'high' ? (
+                        <ShieldAlert className="w-5 h-5" />
+                      ) : (
+                        <AlertTriangle className="w-5 h-5" />
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm sm:text-base font-extrabold text-white">
+                          Screening Indeks Anomali Fair Play
+                        </h3>
+                        <span
+                          data-fairplay-badge="true"
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${levelTone.badge}`}
+                        >
+                          {fp.levelLabel}
+                        </span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full ui-surface-deep border border-slate-700 text-slate-300">
+                          {fp.confidenceLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
+                        {fp.headlineSummary}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Score Gauge Readout */}
+                  <div className="rounded-xl ui-surface-deep border border-slate-800 px-4 py-2.5 min-w-[155px] shrink-0 text-right space-y-1">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                      Indeks Anomali
+                    </div>
+                    <div
+                      data-fairplay-score="true"
+                      className={`text-2xl font-black font-mono leading-none ${levelTone.scoreText}`}
+                    >
+                      {fp.anomalyIndex !== null ? `${fp.anomalyIndex}` : '-'}
+                      <span className="text-xs font-semibold text-slate-400">/100</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden mt-1.5">
+                      <div
+                        className={`h-full rounded-full transition-all ${levelTone.bar}`}
+                        style={{ width: `${fp.anomalyIndex ?? 0}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sample Transparency Strip */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-400 rounded-xl ui-surface-deep border border-slate-800/90 px-3.5 py-2">
+                  <span>
+                    Sampel: <strong className="text-slate-200">{fp.sampleSummary.statsGamesAnalyzed}</strong> game
+                  </span>
+                  <span>
+                    Partai panjang (&gt;=20 langkah):{' '}
+                    <strong className="text-slate-200">{fp.sampleSummary.longGamesAnalyzed}</strong>
+                  </span>
+                  <span>
+                    Bertimestamp <code>[%clk]</code>:{' '}
+                    <strong className="text-slate-200">{fp.sampleSummary.clockGamesAnalyzed}</strong>
+                  </span>
+                  <span>
+                    Berakurasi:{' '}
+                    <strong className="text-slate-200">{fp.sampleSummary.accuracyGamesAnalyzed}</strong>
+                  </span>
+                </div>
+
+                {/* Individual Transparent Signals Grid */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {fp.signals.map((sig) => {
+                    const sigBar =
+                      sig.status === 'critical'
+                        ? 'bg-rose-500'
+                        : sig.status === 'elevated'
+                        ? 'bg-amber-400'
+                        : sig.status === 'watch'
+                        ? 'bg-sky-400'
+                        : sig.status === 'normal'
+                        ? 'bg-emerald-400'
+                        : 'bg-slate-600';
+                    const sigText =
+                      sig.status === 'critical'
+                        ? 'text-rose-300'
+                        : sig.status === 'elevated'
+                        ? 'text-amber-300'
+                        : sig.status === 'watch'
+                        ? 'text-sky-300'
+                        : sig.status === 'normal'
+                        ? 'text-emerald-300'
+                        : 'text-slate-400';
+
+                    return (
+                      <div
+                        key={sig.id}
+                        className="rounded-xl ui-surface-deep border border-slate-800 p-3 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white">{sig.label}</div>
+                            <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                              {sig.metricText}
+                            </div>
+                          </div>
+                          <span className={`text-xs font-mono font-bold shrink-0 ${sigText}`}>
+                            {sig.status === 'unavailable' ? 'N/A' : `${sig.score}/100`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${sigBar}`}
+                            style={{ width: `${sig.status === 'unavailable' ? 0 : sig.score}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-relaxed">
+                          {sig.explanation}
+                        </p>
+                        {sig.alternativeNote && (
+                          <p className="text-[10px] text-amber-200/80 italic leading-snug">
+                            Catatan: {sig.alternativeNote}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Flagged Games with 1-Click Local Stockfish Review */}
+                {fp.flaggedGames.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <PlayCircle className="w-4 h-4 text-accent" />
+                      Partai Paling Anomal untuk Ditinjau Manual ({fp.flaggedGames.length})
+                    </div>
+                    <div className="space-y-2">
+                      {fp.flaggedGames.map((fg) => (
+                        <div
+                          key={fg.gameId}
+                          className="rounded-xl ui-surface-deep border border-slate-800 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 uppercase">
+                                {TIME_CLASS_LABELS[fg.timeClass]}
+                              </span>
+                              <span className="font-bold text-white">
+                                vs {fg.opponentUsername} ({fg.opponentRating})
+                              </span>
+                              <span className="text-slate-400 font-mono text-[11px]">
+                                {fg.moveCount} langkah · {formatDateShort(fg.endTimeUnix)}
+                              </span>
+                              {fg.playerAccuracy !== null && (
+                                <span className="font-mono text-[11px] font-bold text-cyan-300">
+                                  Akurasi {fg.playerAccuracy}%
+                                </span>
+                              )}
+                              {fg.middlegameClockCv !== null && (
+                                <span className="font-mono text-[11px] text-amber-300">
+                                  CV {fg.middlegameClockCv} ({fg.middlegameMedianSec}s)
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-300 leading-snug">
+                              {fg.reasons.join(' · ')}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenGameReviewById(fg.gameId)}
+                            className="no-print px-3 py-1.5 rounded-lg btn-accent-soft border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-center"
+                          >
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            Review Partai
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Honest Disclaimer Footer */}
+                <div className="rounded-xl bg-slate-950/60 border border-slate-800/90 px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-slate-400 leading-relaxed">
+                  <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                  <span>{fp.disclaimer}</span>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 3. AI SCOUTING BRIEF (GEMINI API + DETERMINISTIC FALLBACK) */}
           <div className="ui-surface border border-accent rounded-2xl p-5 space-y-3.5 print-card">

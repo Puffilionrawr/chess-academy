@@ -286,6 +286,75 @@ export interface StockfishPhaseScanResult {
   scannedGameUrls: string[];
 }
 
+export type FairPlayRiskLevel =
+  | 'official_ban'
+  | 'insufficient_data'
+  | 'normal'
+  | 'watch'
+  | 'moderate'
+  | 'high';
+
+export type FairPlayDataConfidence = 'high' | 'medium' | 'low';
+
+export interface FairPlaySignalItem {
+  id:
+    | 'official_status'
+    | 'clock_pacing'
+    | 'accuracy_vs_elo'
+    | 'rating_velocity'
+    | 'upset_streaks'
+    | 'account_context';
+  label: string;
+  /** 0..100 normalized sub-score for this dimension */
+  score: number;
+  /** Relative contribution weight */
+  weight: number;
+  status: 'normal' | 'watch' | 'elevated' | 'critical' | 'unavailable';
+  metricText: string;
+  explanation: string;
+  alternativeNote?: string;
+}
+
+export interface FairPlayFlaggedGame {
+  gameId: string;
+  url: string;
+  endTimeUnix: number;
+  timeClass: ChessComTimeClass;
+  playerColor: 'w' | 'b';
+  playerRating: number;
+  opponentUsername: string;
+  opponentRating: number;
+  outcome: GameOutcome;
+  moveCount: number;
+  playerAccuracy: number | null;
+  middlegameClockCv: number | null;
+  middlegameMedianSec: number | null;
+  anomalyPoints: number;
+  reasons: string[];
+}
+
+export interface FairPlayScreeningReport {
+  /** 0..100 composite anomaly index (null when insufficient_data) */
+  anomalyIndex: number | null;
+  level: FairPlayRiskLevel;
+  levelLabel: string;
+  confidence: FairPlayDataConfidence;
+  confidenceLabel: string;
+  isOfficiallyBannedForFairPlay: boolean;
+  sampleSummary: {
+    statsGamesAnalyzed: number;
+    longGamesAnalyzed: number;
+    accuracyGamesAnalyzed: number;
+    clockGamesAnalyzed: number;
+    roboticClockGamesCount: number;
+    accuracyOutlierGamesCount: number;
+  };
+  signals: FairPlaySignalItem[];
+  flaggedGames: FairPlayFlaggedGame[];
+  headlineSummary: string;
+  disclaimer: string;
+}
+
 export interface ScoutingReport {
   fetchedAtIso: string;
   fromCache: boolean;
@@ -298,4 +367,6 @@ export interface ScoutingReport {
   deterministicBrief: string;
   /** Compact style & personal opening book profile powering VS Cloning */
   cloningProfile?: PlayerCloningProfile;
+  /** Objective Fair-Play statistical anomaly screening (NOT a cheating verdict) */
+  fairPlay?: FairPlayScreeningReport;
 }

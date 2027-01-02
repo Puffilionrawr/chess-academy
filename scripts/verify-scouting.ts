@@ -23,6 +23,9 @@ import {
   pickOpeningBookMove,
   selectStyledCandidateMove,
 } from '../src/services/playerCloningBot.ts';
+import {
+  analyzeGameClockPacingFromPgn,
+} from '../src/services/fairPlayScreening.ts';
 
 function assert(condition: boolean, label: string) {
   if (!condition) {
@@ -740,6 +743,189 @@ assert(
   assert(
     !sanitizedMd.includes('<script>') && sanitizedMd.includes('Alice \\| Admin'),
     'buildScoutingMarkdown sanitizes pipes, newlines, and HTML angle brackets in untrusted profile fields'
+  );
+}
+
+// 10. Fair-Play Statistical Anomaly Screening (PGN [%clk] pacing, anti-false-positive climbing cap, GM protection & Markdown)
+{
+  const formatClk = (sec: number) => {
+    const s = Math.max(0, sec);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = (s % 60).toFixed(1).padStart(4, '0');
+    return `${h}:${String(m).padStart(2, '0')}:${rem}`;
+  };
+
+  const buildTimedPgn = (whiteThinkTimes: number[], blackThinkTimes: number[], baseSec = 600) => {
+    let wClk = baseSec;
+    let bClk = baseSec;
+    const parts: string[] = ['[Event "Live Chess"]\n'];
+    const totalMoves = Math.min(whiteThinkTimes.length, blackThinkTimes.length);
+    for (let m = 0; m < totalMoves; m++) {
+      wClk = Math.max(10, wClk - whiteThinkTimes[m]);
+      bClk = Math.max(10, bClk - blackThinkTimes[m]);
+      parts.push(
+        `${m + 1}. Nf3 {[%clk ${formatClk(wClk)}]} ${m + 1}... Nf6 {[%clk ${formatClk(bClk)}]}`
+      );
+    }
+    return parts.join(' ');
+  };
+
+  // Robotic flat pacing: every move takes ~6.0s ± 0.4s across 26 moves
+  const roboticTimes = Array.from({ length: 26 }, (_, i) => 5.8 + ((i % 3) - 1) * 0.35);
+  // Natural human pacing: instant 0.7s recaptures mixed with 22–38s deep middlegame thinks
+  const humanTimes = [
+    1.2, 1.5, 2.0, 1.8, 3.0, 4.5,
+    0.8, 28.0, 1.1, 14.5, 0.9, 34.0, 2.2, 18.0, 0.7, 25.0,
+    1.4, 31.0, 1.0, 12.0, 0.9, 22.0, 3.5, 16.0, 1.1, 9.0,
+  ];
+
+  const roboticPgn = buildTimedPgn(roboticTimes, humanTimes);
+  const humanPgn = buildTimedPgn(humanTimes, humanTimes);
+
+  const roboticMetrics = analyzeGameClockPacingFromPgn(roboticPgn, 'w', 'rapid', '600');
+  assert(
+    roboticMetrics !== null && roboticMetrics.isRoboticPattern && roboticMetrics.cv < 0.15,
+    `analyzeGameClockPacingFromPgn flags uniform 6s middlegame pacing as robotic (CV=${roboticMetrics?.cv})`
+  );
+
+  const humanMetrics = analyzeGameClockPacingFromPgn(humanPgn, 'w', 'rapid', '600');
+  assert(
+    humanMetrics !== null && !humanMetrics.isRoboticPattern && humanMetrics.cv > 0.7,
+    `analyzeGameClockPacingFromPgn recognizes varied human pacing as natural (CV=${humanMetrics?.cv})`
+  );
+
+  const bulletIgnored = analyzeGameClockPacingFromPgn(roboticPgn, 'w', 'bullet', '60');
+  assert(
+    bulletIgnored === null,
+    'analyzeGameClockPacingFromPgn excludes Bullet games from robotic clock analysis'
+  );
+
+  // Case A: Official Fair-Play Ban -> official_ban (100/100)
+  const fpBannedRep = buildScoutingReport({
+    username: 'fpban',
+    nowMs,
+    rawPlayer: { username: 'fpban', status: 'closed:fair_play_violations', joined: joined2023 },
+    rawStats: {},
+    rawGames: [],
+  });
+  assert(
+    fpBannedRep.fairPlay?.level === 'official_ban' &&
+      fpBannedRep.fairPlay?.anomalyIndex === 100 &&
+      fpBannedRep.fairPlay?.isOfficiallyBannedForFairPlay === true,
+    'Fair-Play screening surfaces official closed:fair_play_violations immediately as official_ban'
+  );
+
+  // Case B: Anti-False-Positive Climbing Protection (new account, Wood league, 90% WR, +300 Elo, but human clocks & normal 76% accuracy)
+  const climbingGames: RawChessComGame[] = [];
+  for (let i = 0; i < 16; i++) {
+    climbingGames.push({
+      url: `https://www.chess.com/game/live/climb-${i}`,
+      end_time: nowUnix - (16 - i) * 3600,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      pgn: humanPgn,
+      accuracies: { white: 77.5, black: 64.0 },
+      white: { username: 'OtbClimber', rating: 1100 + i * 20, result: i === 5 ? 'resigned' : 'win' },
+      black: { username: `Opp${i}`, rating: 1150 + i * 20, result: i === 5 ? 'win' : 'resigned' },
+    });
+  }
+  const climbingRep = buildScoutingReport({
+    username: 'otbclimber',
+    nowMs,
+    rawPlayer: {
+      username: 'OtbClimber',
+      league: 'Wood',
+      joined: nowUnix - 10 * 86400, // 10 days old
+    },
+    rawStats: { chess_rapid: { last: { rating: 1420, rd: 110 }, record: { win: 15, loss: 1, draw: 0 } } },
+    rawGames: climbingGames,
+  });
+  assert(
+    climbingRep.fairPlay !== undefined &&
+      climbingRep.fairPlay.anomalyIndex !== null &&
+      climbingRep.fairPlay.anomalyIndex <= 44 &&
+      climbingRep.fairPlay.level !== 'moderate' &&
+      climbingRep.fairPlay.level !== 'high',
+    `Anti-false-positive climbing cap prevents new strong human account from Moderate/High flag (got ${climbingRep.fairPlay?.anomalyIndex}/100, ${climbingRep.fairPlay?.level})`
+  );
+
+  // Case C: High Anomaly Account (1300 Elo untitled + repeated 96% long-game accuracy + robotic 6s flat clocks)
+  const suspectGames: RawChessComGame[] = [];
+  for (let i = 0; i < 12; i++) {
+    suspectGames.push({
+      url: `https://www.chess.com/game/live/suspect-${i}`,
+      end_time: nowUnix - (12 - i) * 3600,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      pgn: roboticPgn,
+      accuracies: { white: 96.4, black: 72.1 },
+      white: { username: 'BotSuspect', rating: 1250 + i * 18, result: 'win' },
+      black: { username: `Victim${i}`, rating: 1360 + i * 18, result: 'checkmated' },
+    });
+  }
+  const suspectRep = buildScoutingReport({
+    username: 'botsuspect',
+    nowMs,
+    rawPlayer: {
+      username: 'BotSuspect',
+      league: 'Wood',
+      joined: nowUnix - 14 * 86400,
+    },
+    rawStats: { chess_rapid: { last: { rating: 1460, rd: 105 }, record: { win: 12, loss: 0, draw: 0 } } },
+    rawGames: suspectGames,
+  });
+  assert(
+    suspectRep.fairPlay !== undefined &&
+      suspectRep.fairPlay.level === 'high' &&
+      (suspectRep.fairPlay.anomalyIndex ?? 0) >= 75 &&
+      suspectRep.fairPlay.flaggedGames.length > 0,
+    `High-anomaly robotic + 96% long-game Elo 1300 profile flags level=high (${suspectRep.fairPlay?.anomalyIndex}/100, ${suspectRep.fairPlay?.flaggedGames.length} flagged games)`
+  );
+
+  const suspectMd = buildScoutingMarkdown(suspectRep);
+  assert(
+    suspectMd.includes('Screening Indeks Anomali Fair Play') &&
+      suspectMd.includes('Disclaimer:') &&
+      suspectMd.includes('Partai Paling Anomal'),
+    'buildScoutingMarkdown exports Fair-Play Screening table, flagged games, and honest disclaimer'
+  );
+
+  // Case D: Titled GM protection (2850 GM with 88% accuracy & human clocks stays Normal)
+  const gmGames: RawChessComGame[] = [];
+  for (let i = 0; i < 12; i++) {
+    gmGames.push({
+      url: `https://www.chess.com/game/live/gm-${i}`,
+      end_time: nowUnix - (12 - i) * 3600,
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      pgn: humanPgn,
+      accuracies: { white: 88.2, black: 84.5 },
+      white: { username: 'SuperGM', rating: 2850, result: i % 4 === 0 ? 'agreed' : 'win' },
+      black: { username: `GM${i}`, rating: 2800, result: i % 4 === 0 ? 'agreed' : 'resigned' },
+    });
+  }
+  const gmRep = buildScoutingReport({
+    username: 'supergm',
+    nowMs,
+    rawPlayer: {
+      username: 'SuperGM',
+      title: 'GM',
+      league: 'Legend',
+      joined: joined2023,
+    },
+    rawStats: { chess_rapid: { last: { rating: 2850, rd: 32 }, record: { win: 900, loss: 120, draw: 80 } } },
+    rawGames: gmGames,
+  });
+  assert(
+    gmRep.fairPlay !== undefined && gmRep.fairPlay.level === 'normal',
+    `Titled GM with 88% accuracy and natural human clock pacing stays Normal (got ${gmRep.fairPlay?.anomalyIndex}/100, ${gmRep.fairPlay?.level})`
   );
 }
 

@@ -19,6 +19,7 @@ import type {
   WeaknessFinding,
 } from '../types/scouting';
 
+import { computeFairPlayScreening } from './fairPlayScreening';
 import { extractPlayerCloningProfile } from './playerCloningBot';
 
 const CHESS_COM_API_BASE = 'https://api.chess.com/pub';
@@ -1014,6 +1015,13 @@ export function buildScoutingReport(params: {
     statsGames: statsGamesNewestFirst,
     getPgnForGame: getCachedGamePgn,
   });
+  const fairPlay = computeFairPlayScreening({
+    profile,
+    allTimeStats,
+    summary: last30Days,
+    statsGames: statsGamesNewestFirst,
+    getPgnForGame: getCachedGamePgn,
+  });
 
   return {
     fetchedAtIso: new Date(nowMs).toISOString(),
@@ -1026,6 +1034,7 @@ export function buildScoutingReport(params: {
     weaknesses,
     deterministicBrief,
     cloningProfile,
+    fairPlay,
   };
 }
 
@@ -1598,22 +1607,42 @@ export function reconcileReportAccuracies(
 
   const computedAvgAccuracy = accuracyCount > 0 ? round1(accuracySum / accuracyCount) : null;
 
+  const nextSummary: Scouting30DaySummary = {
+    ...report.last30Days,
+    games: updatedGames,
+    avgAccuracy: computedAvgAccuracy,
+    accuracySampleCount: accuracyCount,
+    chessComAccuracyCount: chessComCount,
+    localEngineAccuracyCount: localEngineCount,
+  };
+
+  const statsSlice = updatedGames.slice(0, statsCap);
+  const hasAnyPgnInMemory = statsSlice.some((g) => Boolean(getCachedGamePgn(g)));
+  const accuracyChanged =
+    accuracyCount !== report.last30Days.accuracySampleCount ||
+    computedAvgAccuracy !== report.last30Days.avgAccuracy;
+
+  const nextFairPlay =
+    !report.fairPlay || hasAnyPgnInMemory || accuracyChanged
+      ? computeFairPlayScreening({
+          profile: report.profile,
+          allTimeStats: report.allTimeStats,
+          summary: nextSummary,
+          statsGames: statsSlice,
+          getPgnForGame: getCachedGamePgn,
+        })
+      : report.fairPlay;
+
   const nextReport: ScoutingReport = {
     ...report,
-    last30Days: {
-      ...report.last30Days,
-      games: updatedGames,
-      avgAccuracy: computedAvgAccuracy,
-      accuracySampleCount: accuracyCount,
-      chessComAccuracyCount: chessComCount,
-      localEngineAccuracyCount: localEngineCount,
-    },
+    last30Days: nextSummary,
     cloningProfile: report.cloningProfile
       ? {
           ...report.cloningProfile,
           avgAccuracy: computedAvgAccuracy,
         }
       : undefined,
+    fairPlay: nextFairPlay,
   };
 
   return { report: nextReport, supersededKeys };
@@ -2247,8 +2276,48 @@ export function buildScoutingMarkdown(
     lines.push('');
   }
 
-  // Section 4: Weaknesses
-  lines.push('## 4. Temuan Kelemahan & Celah Terdeteksi');
+  // Section 4: Fair-Play Statistical Anomaly Screening
+  if (report.fairPlay) {
+    const fp = report.fairPlay;
+    lines.push('## 4. Screening Indeks Anomali Fair Play');
+    lines.push('');
+    lines.push(
+      `- **Indeks Anomali:** ${
+        fp.anomalyIndex !== null ? `**${fp.anomalyIndex}/100**` : 'Data Belum Cukup'
+      } (${fp.levelLabel}) | **Kecukupan Sampel:** ${fp.confidenceLabel}`
+    );
+    lines.push(`- **Ringkasan:** ${fp.headlineSummary}`);
+    lines.push(
+      `- **Sampel Dianalisis:** ${fp.sampleSummary.statsGamesAnalyzed} game total, ${fp.sampleSummary.longGamesAnalyzed} partai panjang (>=20 langkah), ${fp.sampleSummary.accuracyGamesAnalyzed} partai berakurasi, ${fp.sampleSummary.clockGamesAnalyzed} partai Rapid/Blitz bertimestamp \`[%clk]\`.`
+    );
+    lines.push('');
+    lines.push('| Sinyal | Skor | Status | Metrik | Keterangan |');
+    lines.push('| :--- | ---: | :--- | :--- | :--- |');
+    for (const sig of fp.signals) {
+      const scoreText = sig.status === 'unavailable' ? '-' : `${sig.score}/100`;
+      lines.push(
+        `| ${sanitizeMd(sig.label)} | ${scoreText} | ${sig.status.toUpperCase()} | ${sanitizeMd(sig.metricText)} | ${sanitizeMd(sig.explanation)} |`
+      );
+    }
+    if (fp.flaggedGames.length > 0) {
+      lines.push('');
+      lines.push('### Partai Paling Anomal untuk Ditinjau Manual');
+      lines.push('');
+      for (const fg of fp.flaggedGames) {
+        lines.push(
+          `- **${formatDateId(fg.endTimeUnix)}** vs ${sanitizeMd(fg.opponentUsername)} (${fg.opponentRating}) · ${TIME_CLASS_LABELS[fg.timeClass]} · ${fg.moveCount} langkah${
+            fg.playerAccuracy !== null ? ` · Akurasi ${fg.playerAccuracy}%` : ''
+          }${fg.middlegameClockCv !== null ? ` · CV waktu ${fg.middlegameClockCv}` : ''}: ${fg.reasons.join('; ')}`
+        );
+      }
+    }
+    lines.push('');
+    lines.push(`> **Disclaimer:** ${fp.disclaimer}`);
+    lines.push('');
+  }
+
+  // Section 5: Weaknesses
+  lines.push('## 5. Temuan Kelemahan & Celah Terdeteksi');
   lines.push('');
   for (const w of weaknesses) {
     const sev = w.severity === 'high' ? 'TINGGI' : w.severity === 'medium' ? 'SEDANG' : 'INFO';
