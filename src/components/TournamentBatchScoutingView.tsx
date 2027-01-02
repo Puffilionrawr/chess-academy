@@ -50,6 +50,7 @@ import {
   parseTournamentParticipants,
   validateChessComUsernameCandidate,
 } from '../utils/tournamentBatchParser';
+import { TournamentPdfSheet } from './TournamentPdfSheet';
 
 interface TournamentBatchScoutingViewProps {
   onOpenDossier: (report: ScoutingReport) => void;
@@ -289,6 +290,15 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
   const [displayMode, setDisplayMode] = useState<DisplayMode>('compact');
   const [copiedSummary, setCopiedSummary] = useState(false);
 
+  // White-Label PDF Export Config Modal State (manual header/title, zero web link, zero auto-date)
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pdfTitle, setPdfTitle] = useState('');
+  const [pdfSubtitle, setPdfSubtitle] = useState('');
+  const [pdfAuditorLabel, setPdfAuditorLabel] = useState('');
+  const [pdfIncludeFullList, setPdfIncludeFullList] = useState(true);
+  const [pdfIncludeManualList, setPdfIncludeManualList] = useState(true);
+  const [pdfTitleError, setPdfTitleError] = useState<string | null>(null);
+
   // Refs for pause / cancel / concurrency safety
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -298,6 +308,15 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
 
   const activeApiBase = getChessComApiBaseUrl();
   const isCustomProxyActive = activeApiBase !== DEFAULT_CHESS_COM_API_BASE;
+
+  useEffect(() => {
+    if (!pdfModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPdfModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pdfModalOpen]);
 
   useEffect(() => {
     return () => {
@@ -792,8 +811,38 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
     URL.revokeObjectURL(url);
   };
 
-  const handleExportPdf = () => {
-    window.print();
+  const handleOpenPdfModal = () => {
+    setPdfTitleError(null);
+    setPdfModalOpen(true);
+  };
+
+  const handleConfirmPrintPdf = () => {
+    const cleanTitle = pdfTitle.trim();
+    if (!cleanTitle) {
+      setPdfTitleError('Isi judul/header laporan terlebih dahulu (mis. Rapid Elo 1600 - 3 Januari 2027).');
+      return;
+    }
+    setPdfTitleError(null);
+    setPdfModalOpen(false);
+
+    const prevTitle = document.title;
+    document.title = cleanTitle;
+
+    let restored = false;
+    const restoreTitle = () => {
+      if (restored) return;
+      restored = true;
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restoreTitle);
+    };
+    window.addEventListener('afterprint', restoreTitle, { once: true });
+
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        window.print();
+        window.setTimeout(restoreTitle, 1500);
+      }, 60);
+    });
   };
 
   const progressPct =
@@ -1294,21 +1343,7 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
 
       {/* Results & Instant Filtering Panel */}
       {hasAnyResults && (
-        <div className="ui-surface print-flow border rounded-2xl overflow-hidden">
-          {/* Print-Only Clean A4 Committee Header */}
-          <div className="print-only p-5 border-b border-slate-300 space-y-2">
-            <div className="text-lg font-extrabold text-slate-900">
-              Laporan Screening Turnamen Chess.com — Karsa Catur
-            </div>
-            <div className="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
-              <span>Dicetak: {new Date().toLocaleString('id-ID')}</span>
-              <span>Ambang Batas: &ge; {threshold}%</span>
-              <span>Diproses: {sortedAllRows.length} akun</span>
-              <span>Terdeteksi (&ge; {threshold}%): {detectedRows.length}</span>
-              <span>Cek Manual: {manualTabTotalCount}</span>
-            </div>
-          </div>
-
+        <div className="ui-surface print-flow print-borderless border rounded-2xl overflow-hidden">
           {/* Threshold Controls + Export Bar (Hidden in Print) */}
           <div className="no-print p-4 sm:p-5 border-b border-slate-800 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -1410,7 +1445,7 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
                 <button
                   type="button"
                   disabled={rows.length === 0 && invalidItems.length === 0}
-                  onClick={handleExportPdf}
+                  onClick={handleOpenPdfModal}
                   data-tournament-export-pdf="true"
                   className="px-3 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs font-bold text-slate-200 inline-flex items-center gap-1.5 disabled:opacity-45"
                 >
@@ -1660,97 +1695,229 @@ export const TournamentBatchScoutingView: React.FC<TournamentBatchScoutingViewPr
             )}
           </div>
 
-          {/* Print-Only Complete Multi-Page A4 Table (Detected highlight + Full results + Invalid items) */}
-          <div className="print-only p-4 space-y-5">
-            {detectedRows.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-sm font-bold text-slate-900">
-                  1. Akun Terdeteksi (Indeks Anomali &ge; {threshold}%)
-                </h3>
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-400 text-slate-700">
-                      <th className="py-1.5 pr-2">No</th>
-                      <th className="py-1.5 pr-2">Username</th>
-                      <th className="py-1.5 pr-2 text-right">Indeks Anomali</th>
-                      <th className="py-1.5 pr-2 text-right">Elo Rapid</th>
-                      <th className="py-1.5 pr-2 text-right">Game</th>
-                      <th className="py-1.5">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {detectedRows.map((row, idx) => (
-                      <tr key={`print-det-${row.id}`}>
-                        <td className="py-1.5 pr-2 font-mono">{idx + 1}</td>
-                        <td className="py-1.5 pr-2 font-mono font-bold">{row.username}</td>
-                        <td className="py-1.5 pr-2 text-right font-mono font-bold">
-                          {row.anomalyIndex !== null ? `${row.anomalyIndex}%` : '-'}
-                        </td>
-                        <td className="py-1.5 pr-2 text-right font-mono">
-                          {row.eloRapid !== null ? row.eloRapid : '-'}
-                        </td>
-                        <td className="py-1.5 pr-2 text-right font-mono">{row.gamesCount}</td>
-                        <td className="py-1.5">{row.statusNote}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <h3 className="text-sm font-bold text-slate-900">
-                {detectedRows.length > 0 ? '2. ' : ''}Daftar Lengkap Hasil Screening ({sortedAllRows.length} Akun)
-              </h3>
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-400 text-slate-700">
-                    <th className="py-1.5 pr-2">No</th>
-                    <th className="py-1.5 pr-2">Username</th>
-                    <th className="py-1.5 pr-2 text-right">Indeks Anomali</th>
-                    <th className="py-1.5 pr-2 text-right">Elo Rapid</th>
-                    <th className="py-1.5 pr-2 text-right">Game</th>
-                    <th className="py-1.5">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {sortedAllRows.map((row, idx) => (
-                    <tr key={`print-all-${row.id}`}>
-                      <td className="py-1.5 pr-2 font-mono">{idx + 1}</td>
-                      <td className="py-1.5 pr-2 font-mono font-bold">{row.username}</td>
-                      <td className="py-1.5 pr-2 text-right font-mono font-bold">
-                        {row.anomalyIndex !== null ? `${row.anomalyIndex}%` : '-'}
-                      </td>
-                      <td className="py-1.5 pr-2 text-right font-mono">
-                        {row.eloRapid !== null ? row.eloRapid : '-'}
-                      </td>
-                      <td className="py-1.5 pr-2 text-right font-mono">
-                        {row.status === 'done' || row.status === 'insufficient_data' ? row.gamesCount : '-'}
-                      </td>
-                      <td className="py-1.5">{row.statusNote}</td>
-                    </tr>
-                  ))}
-                  {invalidItems.map((inv, idx) => (
-                    <tr key={`print-inv-${inv.id}`}>
-                      <td className="py-1.5 pr-2 font-mono">{sortedAllRows.length + idx + 1}</td>
-                      <td className="py-1.5 pr-2 font-mono">{inv.rawCandidate}</td>
-                      <td className="py-1.5 pr-2 text-right font-mono">-</td>
-                      <td className="py-1.5 pr-2 text-right font-mono">-</td>
-                      <td className="py-1.5 pr-2 text-right font-mono">-</td>
-                      <td className="py-1.5">Format tidak valid: {inv.reason}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          {/* Print-Only White-Label Editorial A4 Report (Zero Website Link, Zero Auto-Date, Custom Manual Header) */}
+          <div className="print-only tournament-pdf-root">
+            <table className="print-sheet-wrapper">
+              <thead>
+                <tr>
+                  <td className="print-page-spacer-top" />
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="print-page-body">
+                    <TournamentPdfSheet
+                      title={pdfTitle}
+                      subtitle={pdfSubtitle}
+                      auditorLabel={pdfAuditorLabel}
+                      threshold={threshold}
+                      sortedAllRows={sortedAllRows}
+                      detectedRows={detectedRows}
+                      manualCheckRows={manualCheckRows}
+                      invalidItems={invalidItems}
+                      includeFullList={pdfIncludeFullList}
+                      includeManualList={pdfIncludeManualList}
+                    />
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td className="print-page-spacer-bottom" />
+                </tr>
+              </tfoot>
+            </table>
           </div>
 
-          {/* Fair-Play Disclaimer Footer */}
-          <div className="px-4 sm:px-5 py-3 border-t border-slate-800 bg-slate-950/50 text-[11px] text-slate-400 flex items-start gap-2">
+          {/* Fair-Play Disclaimer Footer (Screen Only) */}
+          <div className="no-print px-4 sm:px-5 py-3 border-t border-slate-800 bg-slate-950/50 text-[11px] text-slate-400 flex items-start gap-2">
             <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
             <span>
               Indeks Anomali dihitung dengan fungsi Fair-Play Screening &amp; cache 15 menit yang sama persis dengan Single Scouting. Angka ini adalah screening statistik awal bagi panitia, bukan bukti pasti kecurangan; verifikasi manual via <strong>Buka Dossier</strong> &rarr; <strong>Deep Fair-Play Scan / Review Partai</strong>.
             </span>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-Export White-Label PDF Setup & Live Full A4 Preview Modal */}
+      {pdfModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pdf-export-modal-title"
+          data-tournament-pdf-modal="true"
+          className="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPdfModalOpen(false);
+          }}
+        >
+          <div className="ui-surface-solid border rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <Printer className="w-4 h-4 text-accent" />
+                <h3 id="pdf-export-modal-title" className="text-sm sm:text-base font-bold text-white">
+                  Siapkan Laporan PDF Turnamen (White-Label)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPdfModalOpen(false)}
+                aria-label="Tutup dialog ekspor PDF"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Column: Manual Header Controls */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3.5 py-2.5 text-[11px] text-emerald-200 flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>
+                    Template PDF bebas <strong>tautan web</strong>, bebas <strong>nama tools</strong>, dan bebas <strong>tanggal otomatis browser</strong>. Header dokumen &amp; nama file mengikuti input manualmu.
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="pdf-custom-title"
+                    className="block text-xs font-semibold text-slate-200"
+                  >
+                    Judul / Header Laporan <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    id="pdf-custom-title"
+                    type="text"
+                    autoFocus
+                    value={pdfTitle}
+                    onChange={(e) => {
+                      setPdfTitle(e.target.value);
+                      setPdfTitleError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConfirmPrintPdf();
+                      }
+                    }}
+                    placeholder="Contoh: Rapid Elo 1600 - 3 Januari 2027"
+                    className={`w-full rounded-xl ui-surface-deep border px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                      pdfTitleError
+                        ? 'border-rose-500/80 focus:border-rose-400'
+                        : 'border-slate-700 focus:border-accent'
+                    }`}
+                  />
+                  {pdfTitleError && (
+                    <p className="text-[11px] text-rose-300">{pdfTitleError}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="pdf-custom-subtitle"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Subjudul / Keterangan (Opsional)
+                  </label>
+                  <input
+                    id="pdf-custom-subtitle"
+                    type="text"
+                    value={pdfSubtitle}
+                    onChange={(e) => setPdfSubtitle(e.target.value)}
+                    placeholder="Contoh: Audit Fair Play Pra-Turnamen · Kategori Umum"
+                    className="w-full rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="pdf-custom-auditor"
+                    className="block text-xs font-semibold text-slate-300"
+                  >
+                    Label Penyelenggara / Auditor (Opsional)
+                  </label>
+                  <input
+                    id="pdf-custom-auditor"
+                    type="text"
+                    value={pdfAuditorLabel}
+                    onChange={(e) => setPdfAuditorLabel(e.target.value)}
+                    placeholder="Contoh: Tim Audit Fair Play"
+                    className="w-full rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div className="space-y-2 pt-1 border-t border-slate-800">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Bagian yang Disertakan
+                  </div>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pdfIncludeFullList}
+                      onChange={(e) => setPdfIncludeFullList(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>Rekapitulasi lengkap semua peserta ({sortedAllRows.length} akun)</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pdfIncludeManualList}
+                      onChange={(e) => setPdfIncludeManualList(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>Daftar gagal / perlu cek manual ({manualTabTotalCount})</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Right Column: Exact WYSIWYG A4 Sheet Preview */}
+              <div className="lg:col-span-7 space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span className="font-semibold text-slate-300">
+                    Pratinjau Dokumen A4 (Identik 100% dengan PDF)
+                  </span>
+                  <span className="font-mono">A4 · White-Label</span>
+                </div>
+                <div
+                  data-tournament-pdf-preview="true"
+                  className="rounded-xl bg-white p-5 sm:p-6 border border-slate-300 shadow-2xl max-h-[58vh] overflow-y-auto"
+                >
+                  <TournamentPdfSheet
+                    title={pdfTitle || 'Rapid Elo 1600 - 3 Januari 2027'}
+                    subtitle={pdfSubtitle}
+                    auditorLabel={pdfAuditorLabel}
+                    threshold={threshold}
+                    sortedAllRows={sortedAllRows}
+                    detectedRows={detectedRows}
+                    manualCheckRows={manualCheckRows}
+                    invalidItems={invalidItems}
+                    includeFullList={pdfIncludeFullList}
+                    includeManualList={pdfIncludeManualList}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPdfModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl ui-surface-deep border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPrintPdf}
+                data-tournament-confirm-pdf="true"
+                className="px-4 py-2 rounded-xl btn-accent text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Cetak / Simpan PDF
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -1088,7 +1088,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         </div>
 
         {/* Single Scouting Content */}
-        <div className={scoutingMode === 'single' ? 'space-y-5' : 'hidden'}>
+        <div className={scoutingMode === 'single' ? 'space-y-5 print-single-pad' : 'hidden'}>
           {openedFromTournament && report && (
             <div className="no-print rounded-xl bg-accent-soft border border-accent px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-100">
