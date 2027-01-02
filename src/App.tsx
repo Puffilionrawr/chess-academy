@@ -36,6 +36,10 @@ import {
   askPositionQuestionWithGemini,
   explainMoveWithGemini,
 } from './services/geminiCoach';
+import {
+  type CloningMoveDecision,
+  chooseCloningBotMove,
+} from './services/playerCloningBot';
 import { stockfishService } from './services/stockfishEngine';
 import {
   buildDeterministicCoachText,
@@ -58,6 +62,7 @@ import type {
   PremoveAction,
   SavedGameSummary,
 } from './types/chess';
+import type { PlayerCloningProfile } from './types/scouting';
 import {
   CLASSIFICATION_META,
   DIFFICULTY_PRESETS,
@@ -158,6 +163,8 @@ export function App() {
 
   // Active game setup
   const [difficulty, setDifficulty] = useState<DifficultyPreset>(DIFFICULTY_PRESETS[2]);
+  const [cloningOpponent, setCloningOpponent] = useState<PlayerCloningProfile | null>(null);
+  const [cloningLastDecision, setCloningLastDecision] = useState<CloningMoveDecision | null>(null);
   const [playerColor, setPlayerColor] = useState<PieceColor>('w');
   const [boardOrientation, setBoardOrientation] = useState<PieceColor>('w');
 
@@ -203,6 +210,7 @@ export function App() {
   const reviewBranchesRef = useRef<VariationBranchMap>({});
   const activeReviewBranchRef = useRef<ActiveVariationPointer | null>(null);
   const reviewBranchNonceRef = useRef<number>(0);
+  const cloningOpponentRef = useRef<PlayerCloningProfile | null>(null);
   const settingsRef = useRef<AppSettings>(settings);
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
   const bootVariantInitializedRef = useRef<boolean>(false);
@@ -226,6 +234,10 @@ export function App() {
   useEffect(() => {
     activeReviewBranchRef.current = activeReviewBranch;
   }, [activeReviewBranch]);
+
+  useEffect(() => {
+    cloningOpponentRef.current = cloningOpponent;
+  }, [cloningOpponent]);
 
   /**
    * Race-safe moves updater that preserves concurrent updates (e.g. player Stockfish analysis,
@@ -489,13 +501,14 @@ export function App() {
       }
       const isCustomStart = gameStartFenRef.current !== START_FEN;
       const op = !isCustomStart ? detectOpening(finalMoves.map((m) => m.san)) : null;
+      const activeClone = cloningOpponentRef.current;
       const summary: SavedGameSummary = {
         id: currentGameIdRef.current,
         dateIso: new Date().toISOString(),
         startFen: isCustomStart ? gameStartFenRef.current : undefined,
         playerColor: pColor,
-        difficultyName: diff.name,
-        difficultyElo: diff.elo,
+        difficultyName: activeClone ? `VS Cloning · ${activeClone.displayUsername}` : diff.name,
+        difficultyElo: activeClone ? activeClone.targetElo : diff.elo,
         result,
         resultReason: reason,
         openingName: isCustomStart
@@ -581,7 +594,26 @@ export function App() {
       const startedAt = Date.now();
 
       try {
-        const botUci = await stockfishService.pickOpponentMove(fenForBot, activeDiff);
+        const activeClone = cloningOpponentRef.current;
+        const botSide: PieceColor = pColor === 'w' ? 'b' : 'w';
+        let botUci: string | null = null;
+        let cloneDecision: CloningMoveDecision | null = null;
+        if (activeClone) {
+          const decision = await chooseCloningBotMove({
+            fen: fenForBot,
+            botColor: botSide,
+            profile: activeClone,
+            ply: currentMovesSnapshot.length + 1,
+          });
+          if (sessionNonceRef.current !== sessionNonce) return;
+          if (decision) {
+            botUci = decision.uci;
+            cloneDecision = decision;
+            setCloningLastDecision(decision);
+          }
+        } else {
+          botUci = await stockfishService.pickOpponentMove(fenForBot, activeDiff);
+        }
         if (sessionNonceRef.current !== sessionNonce) return;
         if (!botUci) {
           setIsBotThinking(false);
@@ -654,7 +686,11 @@ export function App() {
           cpLoss: 0,
           classification: isMoveInOpeningBook(sanHistory, fenAfterBot) ? 'book' : 'good',
           facts,
-          deterministicCoach: `Stockfish (${activeDiff.name}) merespons dengan ${botMove.san}.`,
+          deterministicCoach: activeClone
+            ? `VS Cloning · ${activeClone.displayUsername} merespons dengan ${botMove.san}${
+                cloneDecision?.detailText ? ` (${cloneDecision.detailText})` : ''
+              }.`
+            : `Stockfish (${activeDiff.name}) merespons dengan ${botMove.san}.`,
         };
 
         // Append bot move via functional merge so finalized player analysis is NEVER overwritten
@@ -760,6 +796,7 @@ export function App() {
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
+      setCloningLastDecision(null);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -776,8 +813,48 @@ export function App() {
     [playerColor, difficulty, playBotTurn, preAnalyzePosition]
   );
 
+  const startVsCloningGame = useCallback(
+    async (profile: PlayerCloningProfile, chosenColor: PieceColor) => {
+      cloningOpponentRef.current = profile;
+      setCloningOpponent(profile);
+      setCloningLastDecision(null);
+      setActiveTab('play');
+      await startNewGame(chosenColor, difficulty);
+    },
+    [startNewGame, difficulty]
+  );
+
+  const requestStartVsCloning = useCallback(
+    (profile: PlayerCloningProfile, chosenColor: PieceColor) => {
+      const hasOngoingGame = movesRef.current.length > 0 && !gameOverState && !isReviewMode;
+      if (hasOngoingGame) {
+        setPendingConfirm({
+          title: `Mulai VS Cloning (${profile.displayUsername})?`,
+          message:
+            'Permainan yang sedang berlangsung di tab Bermain akan diakhiri dan diganti dengan partai baru melawan VS Cloning.',
+          confirmLabel: 'Mulai VS Cloning',
+          tone: 'warning',
+          action: () => void startVsCloningGame(profile, chosenColor),
+        });
+        return;
+      }
+      void startVsCloningGame(profile, chosenColor);
+    },
+    [gameOverState, isReviewMode, startVsCloningGame]
+  );
+
+  const handleExitVsCloning = useCallback(() => {
+    cloningOpponentRef.current = null;
+    setCloningOpponent(null);
+    setCloningLastDecision(null);
+    void startNewGame(playerColor, difficulty);
+  }, [startNewGame, playerColor, difficulty]);
+
   const handlePracticeCustomFen = useCallback(
     async (customFen: string, chosenPlayerColor: PieceColor, label?: string) => {
+      cloningOpponentRef.current = null;
+      setCloningOpponent(null);
+      setCloningLastDecision(null);
       sessionNonceRef.current += 1;
       const nonce = sessionNonceRef.current;
       currentGameIdRef.current = `game-${Date.now()}`;
@@ -805,6 +882,7 @@ export function App() {
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
+      setCloningLastDecision(null);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -848,6 +926,10 @@ export function App() {
         );
         return;
       }
+
+      cloningOpponentRef.current = null;
+      setCloningOpponent(null);
+      setCloningLastDecision(null);
 
       sessionNonceRef.current += 1;
       const nonce = sessionNonceRef.current;
@@ -927,6 +1009,7 @@ export function App() {
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
+      setCloningLastDecision(null);
       setChatMessages([]);
       setIsBotThinking(false);
       preMoveAnalysisCacheRef.current.clear();
@@ -1382,6 +1465,9 @@ export function App() {
   };
 
   const handleOpenSavedReview = (game: SavedGameSummary) => {
+    cloningOpponentRef.current = null;
+    setCloningOpponent(null);
+    setCloningLastDecision(null);
     sessionNonceRef.current += 1;
     currentGameIdRef.current = game.id;
     const savedStart = game.startFen ?? START_FEN;
@@ -1396,7 +1482,11 @@ export function App() {
     setQueuedPremove(null);
     setGameOverState({ result: game.result, reason: game.resultReason });
     setIsReviewMode(true);
-    setReviewMetaLabel(`Review Partai: vs Stockfish ${game.difficultyName} (${game.difficultyElo})`);
+    setReviewMetaLabel(
+      game.difficultyName.startsWith('VS Cloning')
+        ? `Review Partai: ${game.difficultyName} (~${game.difficultyElo})`
+        : `Review Partai: vs Stockfish ${game.difficultyName} (${game.difficultyElo})`
+    );
     setChatMessages([]);
     setActiveTab('play');
     if (game.moves.length > 0) {
@@ -2127,26 +2217,49 @@ export function App() {
             {/* Compact Game Setup & Mode Toolbar */}
             <div className="ui-surface border rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
-                <div className="flex items-center gap-2">
-                  <label htmlFor="difficulty-select" className="text-xs font-semibold text-slate-400">
-                    Level:
-                  </label>
-                  <select
-                    id="difficulty-select"
-                    value={difficulty.id}
-                    onChange={(e) => {
-                      const found = DIFFICULTY_PRESETS.find((d) => d.id === e.target.value);
-                      if (found) setDifficulty(found);
-                    }}
-                    className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 focus:border-accent focus:outline-none"
+                {cloningOpponent ? (
+                  <div
+                    data-active-cloning-toolbar="true"
+                    className="inline-flex flex-wrap items-center gap-2 rounded-xl bg-cyan-500/15 border border-cyan-400/45 px-3 py-1.5 text-xs"
                   >
-                    {DIFFICULTY_PRESETS.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {preset.name} (~{preset.elo} Elo)
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <Swords className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                    <span className="font-bold text-cyan-100">
+                      VS Cloning: {cloningOpponent.displayUsername}
+                    </span>
+                    <span className="font-mono text-[11px] text-cyan-200/90">
+                      (~{cloningOpponent.targetElo} Elo · {cloningOpponent.style.archetypeLabel})
+                    </span>
+                    <button
+                      type="button"
+                      data-exit-vs-cloning="true"
+                      onClick={handleExitVsCloning}
+                      className="ml-1 px-2 py-0.5 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-cyan-400/40 text-[11px] font-semibold text-cyan-100"
+                    >
+                      Keluar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="difficulty-select" className="text-xs font-semibold text-slate-400">
+                      Level:
+                    </label>
+                    <select
+                      id="difficulty-select"
+                      value={difficulty.id}
+                      onChange={(e) => {
+                        const found = DIFFICULTY_PRESETS.find((d) => d.id === e.target.value);
+                        if (found) setDifficulty(found);
+                      }}
+                      className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 focus:border-accent focus:outline-none"
+                    >
+                      {DIFFICULTY_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.name} (~{preset.elo} Elo)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div className="inline-flex rounded-lg ui-surface-deep border border-slate-800 p-0.5 text-xs">
                   <button
@@ -2227,22 +2340,77 @@ export function App() {
               {/* LEFT: Board Column */}
               <div className="lg:col-span-7 xl:col-span-7 space-y-3">
                 {/* Top Player Strip (Opponent) */}
-                <div className="flex items-center justify-between px-3 py-2 rounded-xl ui-surface border max-w-[600px] mx-auto lg:mx-0">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-accent">
-                      <Cpu className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs sm:text-sm font-bold text-white">
-                        Stockfish {difficulty.name}{' '}
-                        <span className="text-slate-400 font-mono text-xs">(~{difficulty.elo})</span>
+                <div
+                  className={`flex items-center justify-between px-3 py-2 rounded-xl ui-surface border max-w-[600px] mx-auto lg:mx-0 ${
+                    cloningOpponent ? 'border-cyan-500/45' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {cloningOpponent?.avatar ? (
+                      <img
+                        src={cloningOpponent.avatar}
+                        alt={cloningOpponent.displayUsername}
+                        className="w-8 h-8 rounded-lg object-cover border border-cyan-400/50 shrink-0"
+                      />
+                    ) : (
+                      <div
+                        className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                          cloningOpponent
+                            ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-300 font-extrabold text-xs'
+                            : 'bg-slate-800 border-slate-700 text-accent'
+                        }`}
+                      >
+                        {cloningOpponent ? (
+                          cloningOpponent.displayUsername.slice(0, 2).toUpperCase()
+                        ) : (
+                          <Cpu className="w-4 h-4" />
+                        )}
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-bold text-white flex flex-wrap items-center gap-1.5">
+                        {cloningOpponent ? (
+                          <>
+                            <span className="truncate">
+                              VS Cloning · {cloningOpponent.displayUsername}
+                            </span>
+                            <span className="text-cyan-300 font-mono text-xs">
+                              (~{cloningOpponent.targetElo})
+                            </span>
+                            {cloningLastDecision && (
+                              <span
+                                data-cloning-move-source={cloningLastDecision.source}
+                                title={cloningLastDecision.detailText}
+                                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                                  cloningLastDecision.source === 'opening_book'
+                                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                                    : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                                }`}
+                              >
+                                {cloningLastDecision.badgeText}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            Stockfish {difficulty.name}{' '}
+                            <span className="text-slate-400 font-mono text-xs">
+                              (~{difficulty.elo})
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate">
                         {isBotThinking ? (
                           <span className="text-accent inline-flex items-center gap-1">
                             <Loader2 className="w-3 h-3 animate-spin" />
-                            Sedang berpikir (kamu bisa pasang premove sekarang)...
+                            {cloningOpponent
+                              ? `${cloningOpponent.displayUsername} (Clone) sedang memilih langkah...`
+                              : 'Sedang berpikir (kamu bisa pasang premove sekarang)...'}
                           </span>
+                        ) : cloningOpponent ? (
+                          cloningLastDecision?.detailText ??
+                          `${cloningOpponent.style.archetypeLabel} · Sampel ${cloningOpponent.sampleGames} game (${cloningOpponent.bookPositionCount} posisi buku asli)`
                         ) : (
                           difficulty.description
                         )}
@@ -2256,7 +2424,7 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded ui-surface-deep border border-slate-800 text-slate-300">
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded ui-surface-deep border border-slate-800 text-slate-300 shrink-0">
                     {playerColor === 'w' ? 'Hitam' : 'Putih'}
                   </span>
                 </div>
@@ -3062,6 +3230,7 @@ export function App() {
               engineReady={engineStatus === 'ready'}
               activeEngineLabel={engineBadgeLabel}
               onOpenSettings={() => setSettingsOpen(true)}
+              onStartVsCloning={requestStartVsCloning}
             />
           </Suspense>
         )}

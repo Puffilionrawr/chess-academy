@@ -19,8 +19,10 @@ import type {
   WeaknessFinding,
 } from '../types/scouting';
 
+import { extractPlayerCloningProfile } from './playerCloningBot';
+
 const CHESS_COM_API_BASE = 'https://api.chess.com/pub';
-const CACHE_STORAGE_KEY = 'karsa_catur_scouting_cache_v1';
+const CACHE_STORAGE_KEY = 'karsa_catur_scouting_cache_v2';
 const RECENT_USERS_KEY = 'karsa_catur_scouting_recent_v1';
 const LOCAL_REVIEW_ACCURACY_KEY = 'karsa_catur_local_review_acc_v1';
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -28,6 +30,8 @@ const MAX_CACHED_PROFILES = 5;
 const MAX_RECENT_USERS = 8;
 const MAX_LOCAL_ACCURACY_ENTRIES = 400;
 const WINDOW_DAYS = 30;
+export const SCOUTING_STATS_GAME_CAP = 150;
+const MAX_ARCHIVE_FETCHES = 8;
 const MAX_STORED_LOSS_PGNS = 10;
 
 const memoryCache = new Map<string, { expiresAt: number; report: ScoutingReport }>();
@@ -524,15 +528,14 @@ export function buildScoutingReport(params: {
   const tacticsHighest = params.rawStats.tactics?.highest?.rating ?? null;
   const puzzleRushBest = params.rawStats.puzzle_rush?.best?.score ?? null;
 
-  // 3. Filter & normalize last 30 days standard games
+  // 3. Filter & normalize standard games (stats use up to 150 newest games; review history keeps union of last 30 days OR 150 newest games)
   const seenUrls = new Set<string>();
   let excludedVariantGames = 0;
-  const normalizedGames: ScoutedGame[] = [];
+  const allNormalizedGames: ScoutedGame[] = [];
 
   for (let i = 0; i < params.rawGames.length; i++) {
     const g = params.rawGames[i];
     const endTime = g.end_time ?? 0;
-    if (endTime < cutoffUnix) continue;
 
     const dedupeKey = g.url || `${endTime}-${g.white?.username}-${g.black?.username}-${i}`;
     if (seenUrls.has(dedupeKey)) continue;
@@ -593,7 +596,7 @@ export function buildScoutingReport(params: {
       }
     }
 
-    normalizedGames.push({
+    allNormalizedGames.push({
       id: dedupeKey,
       url: g.url || profileUrl,
       endTimeUnix: endTime,
@@ -619,8 +622,16 @@ export function buildScoutingReport(params: {
     });
   }
 
-  // Chronological order (oldest -> newest) for trend & streak calculations
-  normalizedGames.sort((a, b) => a.endTimeUnix - b.endTimeUnix);
+  // Sort newest-first so we can slice exact 150-game stats pool AND union (30-day OR 150-game) review history
+  allNormalizedGames.sort((a, b) => b.endTimeUnix - a.endTimeUnix);
+
+  const historyGames: ScoutedGame[] = allNormalizedGames.filter(
+    (g, idx) => idx < SCOUTING_STATS_GAME_CAP || g.endTimeUnix >= cutoffUnix
+  );
+  const statsGamesNewestFirst: ScoutedGame[] = allNormalizedGames.slice(0, SCOUTING_STATS_GAME_CAP);
+
+  // Chronological order (oldest -> newest) for trend & streak calculations across the 150-game stats pool
+  const normalizedGames: ScoutedGame[] = [...statsGamesNewestFirst].reverse();
 
   let wins = 0;
   let losses = 0;
@@ -873,12 +884,21 @@ export function buildScoutingReport(params: {
     .sort((a, b) => a.scoreRate - b.scoreRate || b.games - a.games)
     .slice(0, 6);
 
-  // Keep all games newest-first with PGN available in memory; strip PGN only when writing localStorage cache
-  const trimmedGames: ScoutedGame[] = [...normalizedGames].reverse();
-
+  // Keep reviewable history games newest-first (union of last 30 days OR last 150 games)
+  const trimmedGames: ScoutedGame[] = historyGames;
   const totalGames = normalizedGames.length;
+  const statsDateStartUnix = normalizedGames.length > 0 ? normalizedGames[0].endTimeUnix : null;
+  const statsDateEndUnix =
+    normalizedGames.length > 0 ? normalizedGames[normalizedGames.length - 1].endTimeUnix : null;
+  const historySpansBeyond30Days = historyGames.some((g) => g.endTimeUnix < cutoffUnix);
+
   const last30Days: Scouting30DaySummary = {
     windowDays: WINDOW_DAYS,
+    statsSampleCap: SCOUTING_STATS_GAME_CAP,
+    historyGamesCount: trimmedGames.length,
+    historySpansBeyond30Days,
+    statsDateStartUnix,
+    statsDateEndUnix,
     totalGames,
     excludedVariantGames,
     wins,
@@ -913,6 +933,13 @@ export function buildScoutingReport(params: {
 
   const weaknesses = detectDeterministicWeaknesses(profile, allTimeStats, last30Days);
   const deterministicBrief = buildDeterministicBrief(profile, allTimeStats, last30Days, weaknesses);
+  const cloningProfile = extractPlayerCloningProfile({
+    profile,
+    allTimeStats,
+    summary: last30Days,
+    statsGames: statsGamesNewestFirst,
+    getPgnForGame: getCachedGamePgn,
+  });
 
   return {
     fetchedAtIso: new Date(nowMs).toISOString(),
@@ -924,6 +951,7 @@ export function buildScoutingReport(params: {
     last30Days,
     weaknesses,
     deterministicBrief,
+    cloningProfile,
   };
 }
 
@@ -942,9 +970,9 @@ export function detectDeterministicWeaknesses(
       id: 'no-recent-games',
       severity: 'info',
       category: 'phase',
-      title: 'Tidak ada data pertandingan standar dalam 30 hari terakhir',
-      metricBadge: '0 game / 30 hari',
-      evidence: `Akun ${profile.displayUsername} belum menyelesaikan partai catur standar dalam 30 hari terakhir sehingga analisis kelemahan terkini belum bisa dihitung.`,
+      title: 'Tidak ada data pertandingan standar pada arsip terbaru',
+      metricBadge: '0 game tercatat',
+      evidence: `Akun ${profile.displayUsername} belum menyelesaikan partai catur standar pada arsip terbaru yang diperiksa sehingga analisis kelemahan terkini belum bisa dihitung.`,
       counterTip: 'Gunakan data rating sepanjang masa sebagai patokan awal dan amati gaya mainnya pada 3 sampai 5 langkah pertama saat bertanding.',
     });
     return findings;
@@ -1149,13 +1177,13 @@ function buildDeterministicBrief(
   if (summary.totalGames === 0) {
     return `${standingPrefix}${profile.displayUsername} memiliki umur akun ${profile.accountAgeLabel}${
       profile.league ? ` (Liga ${profile.league})` : ''
-    } dengan rating tercatat: ${ratingLine}. Belum ada partai standar yang selesai dalam 30 hari terakhir, sehingga profil kelemahan berbasis performa terkini belum tersedia.`;
+    } dengan rating tercatat: ${ratingLine}. Belum ada partai standar pada arsip terbaru, sehingga profil kelemahan berbasis performa terkini belum tersedia.`;
   }
 
   const primary = summary.primaryTimeClass;
   const primaryTrend = primary ? summary.trendsByTimeClass[primary] : undefined;
   const trendText = primaryTrend
-    ? `Mode paling aktif 30 hari terakhir adalah ${TIME_CLASS_LABELS[primary!]} (${primaryTrend.gamesCount} game, tren ${
+    ? `Mode paling dominan dalam sampel adalah ${TIME_CLASS_LABELS[primary!]} (${primaryTrend.gamesCount} game, tren ${
         primaryTrend.ratingDelta >= 0 ? `+${primaryTrend.ratingDelta}` : primaryTrend.ratingDelta
       } poin).`
     : '';
@@ -1176,7 +1204,7 @@ function buildDeterministicBrief(
 
   return `${standingPrefix}${profile.displayUsername} (${profile.accountAgeLabel}${
     profile.league ? `, Liga ${profile.league}` : ''
-  }) mencatat ${summary.totalGames} partai standar dalam 30 hari terakhir (${summary.wins}M-${summary.draws}S-${summary.losses}K, winrate ${summary.winRate}%). Rating aktif: ${ratingLine}. ${trendText} ${
+  }) mencatat ${summary.totalGames} partai standar pada sampel terbaru (${summary.wins}M-${summary.draws}S-${summary.losses}K, winrate ${summary.winRate}%). Rating aktif: ${ratingLine}. ${trendText} ${
     openingText ? `Repertoar utama: ${openingText}.` : ''
   } ${weaknessText}`.trim();
 }
@@ -1390,7 +1418,10 @@ export function reconcileReportAccuracies(
   let chessComCount = 0;
   let localEngineCount = 0;
 
-  const updatedGames: ScoutedGame[] = report.last30Days.games.map((g) => {
+  const statsCap = report.last30Days.statsSampleCap ?? SCOUTING_STATS_GAME_CAP;
+
+  const updatedGames: ScoutedGame[] = report.last30Days.games.map((g, idx) => {
+    const inStatsSample = idx < statsCap;
     const urlKey = normalizeGameKey(g.url);
     const idKey = normalizeGameKey(g.id);
     const isOfficialChessCom =
@@ -1402,9 +1433,11 @@ export function reconcileReportAccuracies(
       if (urlKey in localMap) supersededKeys.push(urlKey);
       if (idKey !== urlKey && idKey in localMap) supersededKeys.push(idKey);
 
-      accuracySum += g.playerAccuracy;
-      accuracyCount += 1;
-      chessComCount += 1;
+      if (inStatsSample) {
+        accuracySum += g.playerAccuracy;
+        accuracyCount += 1;
+        chessComCount += 1;
+      }
 
       return {
         ...g,
@@ -1418,9 +1451,11 @@ export function reconcileReportAccuracies(
       const localAcc = round1(
         g.playerColor === 'w' ? localHit.whiteAccuracy : localHit.blackAccuracy
       );
-      accuracySum += localAcc;
-      accuracyCount += 1;
-      localEngineCount += 1;
+      if (inStatsSample) {
+        accuracySum += localAcc;
+        accuracyCount += 1;
+        localEngineCount += 1;
+      }
 
       return {
         ...g,
@@ -1438,22 +1473,24 @@ export function reconcileReportAccuracies(
     };
   });
 
-  const truncatedSum = report.last30Days.truncatedChessComAccSum ?? 0;
-  const truncatedCount = report.last30Days.truncatedChessComAccCount ?? 0;
-  const totalAccSum = accuracySum + truncatedSum;
-  const totalAccCount = accuracyCount + truncatedCount;
-  const totalChessComCount = chessComCount + truncatedCount;
+  const computedAvgAccuracy = accuracyCount > 0 ? round1(accuracySum / accuracyCount) : null;
 
   const nextReport: ScoutingReport = {
     ...report,
     last30Days: {
       ...report.last30Days,
       games: updatedGames,
-      avgAccuracy: totalAccCount > 0 ? round1(totalAccSum / totalAccCount) : null,
-      accuracySampleCount: totalAccCount,
-      chessComAccuracyCount: totalChessComCount,
+      avgAccuracy: computedAvgAccuracy,
+      accuracySampleCount: accuracyCount,
+      chessComAccuracyCount: chessComCount,
       localEngineAccuracyCount: localEngineCount,
     },
+    cloningProfile: report.cloningProfile
+      ? {
+          ...report.cloningProfile,
+          avgAccuracy: computedAvgAccuracy,
+        }
+      : undefined,
   };
 
   return { report: nextReport, supersededKeys };
@@ -1625,14 +1662,24 @@ export async function fetchChessComScoutingReport(
       }
     }
 
-    const relevantUrls = selectRelevantArchiveUrls(archivesPayload.archives ?? []);
+    const allArchives = archivesPayload.archives ?? [];
+    const recent30DaySet = new Set(selectRelevantArchiveUrls(allArchives));
+    // Walk newest -> oldest across at most MAX_ARCHIVE_FETCHES (8) monthly archives until we cover
+    // both the last 30 days AND collect at least SCOUTING_STATS_GAME_CAP (150) standard games.
+    const candidateArchives = allArchives.slice(-MAX_ARCHIVE_FETCHES).reverse();
     const allRawGames: RawChessComGame[] = [];
+    let collectedStandardGames = 0;
 
     // Strictly sequential archive fetches to avoid Chess.com HTTP 429 burst blocks
-    for (let i = 0; i < relevantUrls.length; i++) {
-      const archiveUrl = relevantUrls[i];
+    for (let i = 0; i < candidateArchives.length; i++) {
+      const archiveUrl = candidateArchives[i];
+      const neededFor30Days = recent30DaySet.has(archiveUrl);
+      if (!neededFor30Days && collectedStandardGames >= SCOUTING_STATS_GAME_CAP) {
+        break;
+      }
+
       options?.onProgress?.(
-        `Mengambil arsip game 30 hari terakhir (${i + 1}/${relevantUrls.length})...`
+        `Mengambil arsip pertandingan terbaru (${i + 1}/${candidateArchives.length} · ${collectedStandardGames}/${SCOUTING_STATS_GAME_CAP} game)...`
       );
       try {
         const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
@@ -1642,6 +1689,12 @@ export async function fetchChessComScoutingReport(
         if (Array.isArray(monthPayload.games)) {
           for (const item of monthPayload.games) {
             allRawGames.push({ ...item, _archiveUrl: archiveUrl });
+            if (
+              (!item.rules || item.rules === 'chess') &&
+              isSupportedTimeClass(item.time_class)
+            ) {
+              collectedStandardGames += 1;
+            }
           }
         }
       } catch (monthErr) {
@@ -1656,7 +1709,7 @@ export async function fetchChessComScoutingReport(
       }
     }
 
-    options?.onProgress?.('Menghitung tren rating, repertoar opening, dan pola kelemahan...');
+    options?.onProgress?.('Menghitung statistik 150 game terakhir, repertoar, dan profil VS Cloning...');
     const rawReport = buildScoutingReport({
       username,
       rawPlayer,
@@ -1975,22 +2028,28 @@ export function buildScoutingMarkdown(
   }
   lines.push('');
 
-  // Section 2: 30-day summary
-  lines.push(`## 2. Performa ${last30Days.windowDays} Hari Terakhir`);
+  // Section 2: Last 150 games summary
+  lines.push(`## 2. Performa ${last30Days.totalGames} Game Terakhir (Sampel Maks ${last30Days.statsSampleCap ?? 150} Game)`);
   lines.push('');
   if (last30Days.totalGames === 0) {
-    lines.push('Tidak ada partai catur standar yang dimainkan dalam 30 hari terakhir.');
+    lines.push('Tidak ada partai catur standar yang tercatat pada arsip terbaru.');
     lines.push('');
   } else {
     lines.push(
-      `- **Total Partai Standar:** ${last30Days.totalGames} (${last30Days.wins}M - ${last30Days.draws}S - ${last30Days.losses}K | Winrate **${last30Days.winRate}%**)`
+      `- **Total Partai Sampel Statistik:** ${last30Days.totalGames} (${last30Days.wins}M - ${last30Days.draws}S - ${last30Days.losses}K | Winrate **${last30Days.winRate}%**)`
     );
     lines.push(
       `- **Sebagai Putih:** ${last30Days.whiteStats.games} game (${last30Days.whiteStats.winRate}% winrate) | **Sebagai Hitam:** ${last30Days.blackStats.games} game (${last30Days.blackStats.winRate}% winrate)`
     );
     if (last30Days.avgAccuracy !== null) {
       lines.push(
-        `- **Rata-rata Akurasi Chess.com:** ${last30Days.avgAccuracy}% (dari ${last30Days.accuracySampleCount} game yang memiliki data akurasi)`
+        `- **Rata-rata Akurasi:** ${last30Days.avgAccuracy}% (dari ${last30Days.accuracySampleCount} game yang memiliki data akurasi)`
+      );
+    }
+    if (report.cloningProfile) {
+      const st = report.cloningProfile.style;
+      lines.push(
+        `- **Profil Gaya (VS Cloning):** ${st.archetypeLabel} (Agresivitas ${st.aggression}/100, Tukar Buah ${st.tradeTendency}/100, Ketajaman ${st.tacticalSharpness}/100, Endgame ${st.endgameStrength}/100)`
       );
     }
     lines.push(
@@ -2004,7 +2063,7 @@ export function buildScoutingMarkdown(
     );
     lines.push('');
 
-    lines.push('### Tren Rating 30 Hari per Mode');
+    lines.push('### Tren Rating per Mode (Sampel Game Terbaru)');
     lines.push('');
     lines.push('| Mode | Game | Rekor (M-S-K) | Rating Awal | Rating Akhir | Perubahan | Puncak / Terendah |');
     lines.push('| :--- | ---: | :--- | ---: | ---: | ---: | :--- |');
@@ -2019,7 +2078,7 @@ export function buildScoutingMarkdown(
     lines.push('');
 
     // Section 3: Favorite Openings
-    lines.push('## 3. Opening Favorit (30 Hari Terakhir)');
+    lines.push(`## 3. Opening Favorit (${last30Days.totalGames} Game Terakhir)`);
     lines.push('');
     lines.push('### Sebagai Putih');
     lines.push('');

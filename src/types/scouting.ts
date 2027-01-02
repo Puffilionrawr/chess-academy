@@ -175,8 +175,64 @@ export interface TerminationBreakdown {
   other: number;
 }
 
+export interface CloningBookMove {
+  uci: string;
+  san: string;
+  count: number;
+  wins: number;
+  draws: number;
+  losses: number;
+}
+
+export interface CloningStyleMetrics {
+  /** 0..100: attacking initiative, checks, short wins, checkmate frequency */
+  aggression: number;
+  /** 0..100: propensity to exchange pieces and queens early */
+  tradeTendency: number;
+  /** 0..100: tactical volatility, capture rate, decisive game rate */
+  tacticalSharpness: number;
+  /** 0..100: resilience in long games (>= 40 moves) */
+  endgameStrength: number;
+  /** 0..100: resistance to quick opening collapses (<= 20 moves) */
+  openingReliability: number;
+  castlingTendency: 'kingside' | 'queenside' | 'mixed' | 'delayed';
+  archetypeLabel: string;
+  traitTags: string[];
+}
+
+export interface PlayerCloningProfile {
+  username: string;
+  displayUsername: string;
+  avatar: string | null;
+  title: string | null;
+  targetElo: number;
+  primaryTimeClass: ChessComTimeClass | null;
+  avgAccuracy: number | null;
+  sampleGames: number;
+  whiteSampleGames: number;
+  blackSampleGames: number;
+  dataConfidence: 'high' | 'medium' | 'low';
+  style: CloningStyleMetrics;
+  /** Compact 4-field FEN -> weighted candidate moves from player's White games */
+  whiteBook: Record<string, CloningBookMove[]>;
+  /** Compact 4-field FEN -> weighted candidate moves from player's Black games */
+  blackBook: Record<string, CloningBookMove[]>;
+  bookPositionCount: number;
+  signatureWhiteOpenings: string[];
+  signatureBlackOpenings: string[];
+}
+
 export interface Scouting30DaySummary {
   windowDays: number;
+  /** Maximum recent standard games included in scouting statistics (150) */
+  statsSampleCap?: number;
+  /** Actual count of reviewable games in `games` (union of last 30 days OR last 150 games) */
+  historyGamesCount?: number;
+  /** True when the reviewable history spans older than 30 days to fill up to 150 games */
+  historySpansBeyond30Days?: boolean;
+  /** Earliest and latest timestamps in the 150-game statistics sample */
+  statsDateStartUnix?: number | null;
+  statsDateEndUnix?: number | null;
   totalGames: number;
   excludedVariantGames: number;
   wins: number;
@@ -240,4 +296,6 @@ export interface ScoutingReport {
   last30Days: Scouting30DaySummary;
   weaknesses: WeaknessFinding[];
   deterministicBrief: string;
+  /** Compact style & personal opening book profile powering VS Cloning */
+  cloningProfile?: PlayerCloningProfile;
 }

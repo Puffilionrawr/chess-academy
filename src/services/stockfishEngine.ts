@@ -421,6 +421,18 @@ class StockfishService {
     return this.opponent.pickOpponentMove(fen, difficulty);
   }
 
+  /**
+   * Computes MultiPV candidate lines on the dedicated opponent worker (Skill Level 20)
+   * so VS Cloning's style reranker can pick a human-like, style-aligned move without
+   * blocking the analyzer worker.
+   */
+  public analyzeOpponentCandidates(
+    fen: string,
+    options: AnalyzeOptions = {}
+  ): Promise<EngineAnalysis> {
+    return this.opponent.analyze(fen, options);
+  }
+
   public async newGame(): Promise<void> {
     await Promise.all([this.analyzer.resetNewGame(), this.opponent.resetNewGame()]);
   }

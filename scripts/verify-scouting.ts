@@ -19,6 +19,10 @@ import {
   buildScoutedGameFromPgn,
   parseChessComGameUrl,
 } from '../src/services/chessComGameLink.ts';
+import {
+  pickOpeningBookMove,
+  selectStyledCandidateMove,
+} from '../src/services/playerCloningBot.ts';
 
 function assert(condition: boolean, label: string) {
   if (!condition) {
@@ -560,6 +564,141 @@ assert(
       bannedMd.includes('`closed:fair_play_violations`') &&
       bannedMd.includes('Keterangan Status:'),
     'buildScoutingMarkdown embeds explicit Fair Play ban heading, raw status code, and explanation'
+  );
+}
+
+// 9. 150-Game Scouting Stats Cap vs 30-Day/150-Game Review History Split + VS Cloning Engine
+{
+  // Case A: Active player with 180 games in last 30 days -> stats capped to 150 newest, history retains all 180!
+  const whiteLines = [
+    '[ECO "C60"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 O-O 1-0',
+    '[ECO "C50"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d4 exd4 6. cxd4 Bb4+ 7. Bd2 Bxd2+ 1-0',
+    '[ECO "C45"]\n\n1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 5. Be3 Qf6 6. c3 Nge7 7. Bc4 Ne5 1-0',
+  ];
+  const blackLines = [
+    '[ECO "B20"]\n\n1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 6. Be3 e5 7. Nb3 Be6 0-1',
+    '[ECO "B10"]\n\n1. e4 c6 2. d4 d5 3. Nc3 dxe4 4. Nxe4 Bf5 5. Ng3 Bg6 6. h4 h6 7. Nf3 Nd7 0-1',
+    '[ECO "C00"]\n\n1. e4 e6 2. d4 d5 3. Nc3 Nf6 4. Bg5 Be7 5. e5 Nfd7 6. Bxe7 Qxe7 7. f4 O-O 0-1',
+  ];
+  const activeGames: RawChessComGame[] = [];
+  for (let i = 0; i < 180; i++) {
+    const asWhite = i % 2 === 0;
+    const variantIdx = i % 10 < 7 ? 0 : i % 10 < 9 ? 1 : 2;
+    activeGames.push({
+      url: `https://www.chess.com/game/live/active-${i}`,
+      end_time: nowUnix - i * 3600, // all within 7.5 days (< 30 days)
+      time_class: 'rapid',
+      time_control: '600',
+      rated: true,
+      rules: 'chess',
+      eco: asWhite
+        ? 'https://www.chess.com/openings/Ruy-Lopez-Opening'
+        : 'https://www.chess.com/openings/Sicilian-Defense',
+      pgn: asWhite ? whiteLines[variantIdx] : blackLines[variantIdx],
+      white: asWhite
+        ? { username: 'CloneStar', rating: 1520, result: 'win' }
+        : { username: `Opp${i}`, rating: 1500, result: 'checkmated' },
+      black: asWhite
+        ? { username: `Opp${i}`, rating: 1500, result: 'checkmated' }
+        : { username: 'CloneStar', rating: 1520, result: 'win' },
+    });
+  }
+
+  const activeRep = buildScoutingReport({
+    username: 'clonestar',
+    nowMs,
+    rawPlayer: { username: 'CloneStar', joined: joined2023 },
+    rawStats: { chess_rapid: { last: { rating: 1520 }, record: { win: 200, loss: 100, draw: 10 } } },
+    rawGames: activeGames,
+  });
+
+  assert(
+    activeRep.last30Days.totalGames === 150 &&
+      activeRep.last30Days.games.length === 180 &&
+      activeRep.last30Days.historySpansBeyond30Days === false,
+    `Active player (180 games in 30d): stats capped to 150 (got ${activeRep.last30Days.totalGames}), history keeps all 180 (got ${activeRep.last30Days.games.length})`
+  );
+
+  assert(
+    Boolean(activeRep.cloningProfile) &&
+      activeRep.cloningProfile!.sampleGames === 150 &&
+      activeRep.cloningProfile!.dataConfidence === 'high' &&
+      activeRep.cloningProfile!.bookPositionCount >= 6,
+    `VS Cloning profile extracts high-confidence style + personal opening book (${activeRep.cloningProfile?.bookPositionCount} positions)`
+  );
+
+  // Layer 1 Personal Opening Book lookup: as White from start FEN should pick 1.e4 (e2e4), as Black after 1.e4 should pick 1...c5 (c7c5)!
+  const cloneProf = activeRep.cloningProfile!;
+  const whiteBookPick = pickOpeningBookMove({
+    fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+    botColor: 'w',
+    profile: cloneProf,
+    rng: () => 0.1,
+  });
+  assert(
+    whiteBookPick !== null && whiteBookPick.uci === 'e2e4' && whiteBookPick.source === 'opening_book',
+    `VS Cloning White Personal Book picks 1.e4 (${whiteBookPick?.uci}, ${whiteBookPick?.badgeText})`
+  );
+
+  const blackBookPick = pickOpeningBookMove({
+    fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    botColor: 'b',
+    profile: cloneProf,
+    rng: () => 0.1,
+  });
+  assert(
+    blackBookPick !== null && blackBookPick.uci === 'c7c5' && blackBookPick.source === 'opening_book',
+    `VS Cloning Black Personal Book picks 1...c5 (${blackBookPick?.uci}, ${blackBookPick?.badgeText})`
+  );
+
+  // Layer 3 Style Reranker: out-of-book MultiPV selection respects mate guardrail & style preference
+  const rerankPick = selectStyledCandidateMove({
+    fen: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
+    botColor: 'w',
+    profile: cloneProf,
+    ply: 7,
+    rng: () => 0.05,
+    candidates: [
+      { multipv: 1, depth: 10, score: { cp: 30, mate: null }, pvUci: ['e1g1'], pvSan: ['O-O'] },
+      { multipv: 2, depth: 10, score: { cp: 25, mate: null }, pvUci: ['c2c3'], pvSan: ['c3'] },
+      { multipv: 3, depth: 10, score: { cp: null, mate: -1 }, pvUci: ['f3g1'], pvSan: ['Ng1'] },
+    ],
+  });
+  assert(
+    rerankPick !== null &&
+      rerankPick.source === 'style_engine' &&
+      rerankPick.uci !== 'f3g1',
+    `VS Cloning Style Reranker selects style-aligned legal move (${rerankPick?.uci}) and filters out forced-mate blunder`
+  );
+
+  // Case B: Low-activity player (5 games in last 30 days + 35 games from 60-120 days ago) -> stats AND history include all 40!
+  const lowActGames: RawChessComGame[] = [];
+  for (let i = 0; i < 40; i++) {
+    const endTime = i < 5 ? nowUnix - (i + 1) * 86_400 : nowUnix - (45 + i * 2) * 86_400;
+    lowActGames.push({
+      url: `https://www.chess.com/game/live/lowact-${i}`,
+      end_time: endTime,
+      time_class: 'blitz',
+      time_control: '300',
+      rated: true,
+      rules: 'chess',
+      pgn: '1. d4 d5 2. c4 e6 1-0',
+      white: { username: 'CasualUser', rating: 1100, result: 'win' },
+      black: { username: `Opp${i}`, rating: 1090, result: 'resigned' },
+    });
+  }
+  const lowActRep = buildScoutingReport({
+    username: 'casualuser',
+    nowMs,
+    rawPlayer: { username: 'CasualUser', joined: joined2023 },
+    rawStats: { chess_blitz: { last: { rating: 1100 }, record: { win: 50, loss: 50, draw: 0 } } },
+    rawGames: lowActGames,
+  });
+  assert(
+    lowActRep.last30Days.totalGames === 40 &&
+      lowActRep.last30Days.games.length === 40 &&
+      lowActRep.last30Days.historySpansBeyond30Days === true,
+    `Low-activity player (5 in 30d + 35 older): recovers all 40 games for stats & history (got ${lowActRep.last30Days.totalGames}/${lowActRep.last30Days.games.length})`
   );
 }
 

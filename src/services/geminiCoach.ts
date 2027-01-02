@@ -312,22 +312,22 @@ Profil:
 Rating Sepanjang Masa:
 ${ratingsLines || '- Belum ada rating tercatat'}
 
-Ringkasan 30 Hari Terakhir:
+Ringkasan Sampel ${last30Days.totalGames} Game Terakhir (maks ${last30Days.statsSampleCap ?? 150} game):
 - Total partai standar: ${last30Days.totalGames} (${last30Days.wins}M-${last30Days.draws}S-${last30Days.losses}K, ${last30Days.winRate}% WR)
 - Putih: ${last30Days.whiteStats.games} game (${last30Days.whiteStats.winRate}% WR) | Hitam: ${last30Days.blackStats.games} game (${last30Days.blackStats.winRate}% WR)
-- Rata-rata akurasi Chess.com: ${last30Days.avgAccuracy !== null ? `${last30Days.avgAccuracy}% (dari ${last30Days.accuracySampleCount} game)` : 'tidak tersedia'}
+- Rata-rata akurasi: ${last30Days.avgAccuracy !== null ? `${last30Days.avgAccuracy}% (dari ${last30Days.accuracySampleCount} game)` : 'tidak tersedia'}
 - Panjang partai rata-rata: ${last30Days.avgMovesAll} langkah (menang ${last30Days.avgMovesOnWin}, kalah ${last30Days.avgMovesOnLoss}); kalah <=20 langkah: ${last30Days.shortLossesCount}; kalah >=40 langkah: ${last30Days.longLossesCount}
 - Penyebab kekalahan: skakmat=${last30Days.lossBreakdown.checkmate}, menyerah=${last30Days.lossBreakdown.resigned}, timeout=${last30Days.lossBreakdown.timeout}, ditinggalkan=${last30Days.lossBreakdown.abandoned}
 - Streak: menang maks ${last30Days.longestWinStreak}x, kalah maks ${last30Days.longestLossStreak}x, sesi tilt (3+ kalah dalam <20 menit): ${last30Days.tiltClusters}x
 - Vs lawan >= +50 Elo: ${last30Days.vsHigherRated.games} game (${last30Days.vsHigherRated.winRate}% WR) | Vs lawan <= -50 Elo: ${last30Days.vsLowerRated.games} game (${last30Days.vsLowerRated.winRate}% WR)
 
-Tren Rating 30 Hari per Mode:
-${trendLines || '- Tidak ada pertandingan dalam 30 hari terakhir'}
+Tren Rating per Mode (Sampel ${last30Days.totalGames} Game):
+${trendLines || '- Tidak ada pertandingan pada arsip terbaru'}
 
-Opening Favorit sebagai Putih (30 hari):
+Opening Favorit sebagai Putih (${last30Days.totalGames} game terakhir):
 ${topWhite}
 
-Opening Favorit sebagai Hitam (30 hari):
+Opening Favorit sebagai Hitam (${last30Days.totalGames} game terakhir):
 ${topBlack}
 
 Temuan Kelemahan Deterministik:
