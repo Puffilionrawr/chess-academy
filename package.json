@@ -14,20 +14,24 @@
     "verify:editor": "tsx scripts/verify-board-editor.ts",
     "verify:material": "tsx scripts/verify-material.ts",
     "verify:variation": "tsx scripts/verify-variation.ts",
+    "verify:motion": "tsx scripts/verify-motion-edit.ts",
     "build:eco-book": "tsx scripts/build-eco-book.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
     "chess.js": "^1.4.0",
     "lucide-react": "^0.511.0",
+    "mp4-muxer": "^5.2.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "stockfish.js": "^10.0.2"
+    "stockfish.js": "^10.0.2",
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
     "@types/react": "^19.1.5",
     "@types/react-dom": "^19.1.5",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^4.5.2",
     "tailwindcss": "^4.1.8",
     "tsx": "^4.19.4",

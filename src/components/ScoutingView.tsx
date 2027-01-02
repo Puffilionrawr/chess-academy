@@ -56,6 +56,7 @@ import type {
   StockfishPhaseScanResult,
   WeaknessFinding,
 } from '../types/scouting';
+import type { MotionEditSource } from '../types/motionEdit';
 import type { BoardTheme } from './ChessBoard';
 import { GameReviewView } from './GameReviewView';
 import { RatingTrendChart } from './RatingTrendChart';
@@ -68,6 +69,7 @@ interface ScoutingViewProps {
   activeEngineLabel: string;
   onOpenSettings: () => void;
   onStartVsCloning?: (profile: PlayerCloningProfile, playerColor: PieceColor) => void;
+  onCreateMotionEdit?: (source: MotionEditSource) => void;
 }
 
 const EXAMPLE_ACCOUNTS = ['TheGreatTomo', 'Hikaru', 'MagnusCarlsen'];
@@ -287,6 +289,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   activeEngineLabel,
   onOpenSettings,
   onStartVsCloning,
+  onCreateMotionEdit,
 }) => {
   const [query, setQuery] = useState('');
   const [recentUsers, setRecentUsers] = useState<string[]>(() => loadRecentScoutedUsernames());
@@ -676,6 +679,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         onOpenSettings={onOpenSettings}
         onReviewCompleted={handleReviewCompleted}
         onChessComAccuracyFound={handleChessComAccuracyDiscovered}
+        onCreateMotionEdit={onCreateMotionEdit}
       />
     );
   }

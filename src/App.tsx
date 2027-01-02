@@ -9,6 +9,7 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Compass,
   Copy,
   Cpu,
@@ -64,6 +65,7 @@ import type {
   SavedGameSummary,
 } from './types/chess';
 import type { PlayerCloningProfile } from './types/scouting';
+import type { MotionEditSource } from './types/motionEdit';
 import {
   CLASSIFICATION_META,
   DIFFICULTY_PRESETS,
@@ -78,6 +80,7 @@ import {
 } from './utils/chessHelpers';
 import { evaluateFideStatus } from './utils/fideRules';
 import { computeMaterialSummary } from './utils/material';
+import { moveRecordsToMotionSource } from './utils/motionTimeline';
 import { buildLiveGamePgn, copyTextToClipboard } from './utils/pgnExport';
 import {
   type ActiveVariationPointer,
@@ -116,6 +119,9 @@ const CustomBoardView = lazy(() =>
 const LinkGameReviewView = lazy(() =>
   import('./components/LinkGameReviewView').then((m) => ({ default: m.LinkGameReviewView }))
 );
+const MotionEditStudioView = lazy(() =>
+  import('./components/MotionEditStudioView').then((m) => ({ default: m.MotionEditStudioView }))
+);
 const OpeningExplorerView = lazy(() =>
   import('./components/OpeningExplorerView').then((m) => ({ default: m.OpeningExplorerView }))
 );
@@ -140,7 +146,15 @@ function TabLoadingFallback({ label }: { label: string }) {
 
 const START_FEN = new Chess().fen();
 
-type NavTab = 'play' | 'review' | 'custom' | 'academy' | 'explorer' | 'scouting' | 'history';
+type NavTab =
+  | 'play'
+  | 'review'
+  | 'studio'
+  | 'custom'
+  | 'academy'
+  | 'explorer'
+  | 'scouting'
+  | 'history';
 
 interface PendingConfirm {
   title: string;
@@ -152,6 +166,7 @@ interface PendingConfirm {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('play');
+  const [motionEditSource, setMotionEditSource] = useState<MotionEditSource | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [savedGames, setSavedGames] = useState<SavedGameSummary[]>(() => loadSavedGames());
@@ -2452,7 +2467,7 @@ export function App() {
             </button>
           </div>
 
-          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-4 sm:grid-cols-7 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
+          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-4 sm:grid-cols-8 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('play')}
@@ -2472,6 +2487,16 @@ export function App() {
             >
               <Link2 className="w-4 h-4 shrink-0" />
               <span>Review</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('studio')}
+              className={`px-1.5 sm:px-2 lg:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'studio' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Clapperboard className="w-4 h-4 shrink-0" />
+              <span>Studio</span>
             </button>
             <button
               type="button"
@@ -3192,13 +3217,54 @@ export function App() {
                           {gameOverState?.reason ?? 'Ringkasan Evaluasi Partai'}
                         </h3>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <div className="px-3.5 py-2 rounded-xl ui-surface-deep border border-slate-800 text-center">
                           <div className="text-[10px] text-slate-400 uppercase">Akurasi Kamu</div>
                           <div className="text-lg font-extrabold font-mono text-accent">
                             {playerStats.accuracy}%
                           </div>
                         </div>
+                        {moves.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const oppLabel =
+                                reviewOpponentLabel ??
+                                (cloningOpponent
+                                  ? `Clone ${cloningOpponent.displayUsername}`
+                                  : `Stockfish ${difficulty.name}`);
+                              const whiteName = playerColor === 'w' ? 'Kamu' : oppLabel;
+                              const blackName = playerColor === 'b' ? 'Kamu' : oppLabel;
+                              const resStr =
+                                gameOverState?.result === 'draw'
+                                  ? '1/2-1/2'
+                                  : gameOverState?.result === 'win'
+                                  ? playerColor === 'w'
+                                    ? '1-0'
+                                    : '0-1'
+                                  : gameOverState?.result === 'loss'
+                                  ? playerColor === 'w'
+                                    ? '0-1'
+                                    : '1-0'
+                                  : undefined;
+                              const src = moveRecordsToMotionSource({
+                                moves,
+                                startFen: gameStartFen,
+                                whiteName,
+                                blackName,
+                                result: resStr,
+                                recommendedOrientation: playerColor,
+                              });
+                              setMotionEditSource(src);
+                              setActiveTab('studio');
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <Clapperboard className="w-3.5 h-3.5" />
+                            Buat Motion Edit
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={handleRematchFromGameOver}
@@ -3674,6 +3740,24 @@ export function App() {
               geminiApiKey={settings.geminiApiKey}
               geminiModel={settings.geminiModel}
               onOpenSettings={() => setSettingsOpen(true)}
+              onCreateMotionEdit={(src) => {
+                setMotionEditSource(src);
+                setActiveTab('studio');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          </Suspense>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 3: MOTION CHESS EDIT STUDIO (WEBGL 2.5D/3D + MP4 EXPORTER)        */}
+        {/* ===================================================================== */}
+        {activeTab === 'studio' && (
+          <Suspense fallback={<TabLoadingFallback label="Motion Chess Edit Studio" />}>
+            <MotionEditStudioView
+              initialSource={motionEditSource}
+              engineReady={engineStatus === 'ready'}
+              onClearInitialSource={() => setMotionEditSource(null)}
             />
           </Suspense>
         )}
@@ -3737,6 +3821,11 @@ export function App() {
               activeEngineLabel={engineBadgeLabel}
               onOpenSettings={() => setSettingsOpen(true)}
               onStartVsCloning={requestStartVsCloning}
+              onCreateMotionEdit={(src) => {
+                setMotionEditSource(src);
+                setActiveTab('studio');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           </Suspense>
         )}

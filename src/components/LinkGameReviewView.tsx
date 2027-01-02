@@ -27,6 +27,7 @@ import {
   saveLocalReviewAccuracy,
 } from '../services/chessComScouting';
 import type { GeminiModelId } from '../types/chess';
+import type { MotionEditSource } from '../types/motionEdit';
 import type { LocalGameReviewAccuracy, ScoutedGame } from '../types/scouting';
 import type { BoardTheme } from './ChessBoard';
 import { GameReviewView } from './GameReviewView';
@@ -38,6 +39,7 @@ interface LinkGameReviewViewProps {
   geminiApiKey: string;
   geminiModel: GeminiModelId;
   onOpenSettings: () => void;
+  onCreateMotionEdit?: (source: MotionEditSource) => void;
 }
 
 type InputTab = 'link' | 'pgn';
@@ -57,6 +59,7 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
   geminiApiKey,
   geminiModel,
   onOpenSettings,
+  onCreateMotionEdit,
 }) => {
   const [inputTab, setInputTab] = useState<InputTab>('link');
   const [gameUrl, setGameUrl] = useState('');
@@ -296,6 +299,7 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
         onOpenSettings={onOpenSettings}
         onReviewCompleted={handleReviewCompleted}
         onChessComAccuracyFound={handleChessComAccuracyFound}
+        onCreateMotionEdit={onCreateMotionEdit}
       />
     );
   }

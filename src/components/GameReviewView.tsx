@@ -8,6 +8,7 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Cpu,
   ExternalLink,
   Eye,
@@ -51,6 +52,7 @@ import type {
   PieceType,
 } from '../types/chess';
 import type { LocalGameReviewAccuracy, ScoutedGame } from '../types/scouting';
+import type { MotionEditSource } from '../types/motionEdit';
 import {
   CLASSIFICATION_META,
   PIECE_NAMES_ID,
@@ -58,6 +60,7 @@ import {
 } from '../utils/chessHelpers';
 import { evaluateFideStatus } from '../utils/fideRules';
 import { computeMaterialSummary } from '../utils/material';
+import { moveRecordsToMotionSource } from '../utils/motionTimeline';
 import {
   type ActiveVariationPointer,
   type VariationBranchMap,
@@ -93,6 +96,7 @@ interface GameReviewViewProps {
     whiteAccuracy: number,
     blackAccuracy: number
   ) => void;
+  onCreateMotionEdit?: (source: MotionEditSource) => void;
 }
 
 const SUMMARY_TIERS: MoveClassification[] = [
@@ -130,6 +134,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   onOpenSettings,
   onReviewCompleted,
   onChessComAccuracyFound,
+  onCreateMotionEdit,
 }) => {
   const [startFen, setStartFen] = useState<string>(() => new Chess().fen());
   const [moves, setMoves] = useState<MoveRecord[]>([]);
@@ -1198,8 +1203,40 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
             </div>
           </div>
 
-          {/* Deep review badge + Stop / Re-run */}
+          {/* Deep review badge + Motion Edit handoff + Stop / Re-run */}
           <div className="flex flex-wrap items-center gap-2">
+            {onCreateMotionEdit && moves.length > 0 && (
+              <button
+                type="button"
+                data-create-motion-edit="true"
+                onClick={() => {
+                  abortRef.current?.abort();
+                  const resultStr =
+                    game.outcome === 'draw'
+                      ? '1/2-1/2'
+                      : (game.outcome === 'win' && game.playerColor === 'w') ||
+                        (game.outcome === 'loss' && game.playerColor === 'b')
+                      ? '1-0'
+                      : '0-1';
+                  const src = moveRecordsToMotionSource({
+                    moves,
+                    startFen,
+                    whiteName: whitePlayer.name,
+                    blackName: blackPlayer.name,
+                    openingName: game.openingName,
+                    result: resultStr,
+                    pgn: game.pgn ?? undefined,
+                    recommendedOrientation: orientation,
+                  });
+                  onCreateMotionEdit(src);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                Buat Motion Edit
+              </button>
+            )}
+
             <span
               title={REVIEW_PRESETS.deep.description}
               className="px-2.5 py-1.5 rounded-xl ui-surface-deep border border-slate-700 text-xs font-semibold text-accent-light inline-flex items-center gap-1.5"
