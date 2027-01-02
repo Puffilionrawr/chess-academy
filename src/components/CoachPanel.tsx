@@ -314,7 +314,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               placeholder={
                 hasGeminiKey
                   ? 'Contoh: Kenapa bukan Gajah ke c4?'
-                  : 'Tanyakan analisis Stockfish (hubungkan Gemini untuk tanya bebas)...'
+                  : 'Tanya posisi ini ke Stockfish...'
               }
               className="flex-1 rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none px-3 py-2 text-xs text-slate-100"
             />

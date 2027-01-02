@@ -5,11 +5,13 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Clock,
   Compass,
   Copy,
   Cpu,
@@ -18,10 +20,12 @@ import {
   Flag,
   GitBranch,
   GraduationCap,
+  HelpCircle,
   History,
   Lightbulb,
   Link2,
   Loader2,
+  Menu,
   Play,
   Radar,
   RefreshCw,
@@ -37,6 +41,19 @@ import {
 } from 'lucide-react';
 import { TOTAL_ACADEMY_DRILLS } from './data/curriculumMeta';
 import { detectOpening, isMoveInOpeningBook } from './data/openings';
+import { type AppTabId, useAppRouter } from './hooks/useAppRouter';
+import {
+  TIME_CONTROL_PRESETS,
+  formatClockMs,
+  useChessClock,
+} from './hooks/useChessClock';
+import { useEngineLifecycle } from './hooks/useEngineLifecycle';
+import { useTouchDevice } from './hooks/useTouchDevice';
+import {
+  configureChessSfx,
+  playChessSfx,
+  playMoveSfxFromFlags,
+} from './services/chessSfx';
 import {
   askPositionQuestionWithGemini,
   explainMoveWithGemini,
@@ -56,13 +73,13 @@ import type {
   DifficultyPreset,
   EngineAnalysis,
   EngineScore,
-  EngineVariant,
   MoveClassification,
   MoveRecord,
   PieceColor,
   PieceType,
   PremoveAction,
   SavedGameSummary,
+  TimeControlId,
 } from './types/chess';
 import type { PlayerCloningProfile } from './types/scouting';
 import type { MotionEditSource } from './types/motionEdit';
@@ -95,6 +112,7 @@ import {
 import {
   type AcademyProgress,
   deleteSavedGame,
+  hydrateSavedGamesFromIndexedDb,
   loadAcademyProgress,
   loadSavedGames,
   loadSettings,
@@ -106,9 +124,17 @@ import { AdvantageChart } from './components/AdvantageChart';
 import { ChessBoard } from './components/ChessBoard';
 import { CoachPanel } from './components/CoachPanel';
 import { ConfirmModal } from './components/ConfirmModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { EvalBar } from './components/EvalBar';
 import { GameOverModal } from './components/GameOverModal';
+import {
+  GlobalLegalFooter,
+  type LegalDocTab,
+  LegalModal,
+} from './components/LegalFooterModal';
 import { CapturedPiecesInline } from './components/MaterialStrip';
+import type { PersistedMotionStudioState } from './components/MotionEditStudioView';
+import { OnboardingModal } from './components/OnboardingModal';
 
 const AcademyView = lazy(() =>
   import('./components/AcademyView').then((m) => ({ default: m.AcademyView }))
@@ -146,15 +172,9 @@ function TabLoadingFallback({ label }: { label: string }) {
 
 const START_FEN = new Chess().fen();
 
-type NavTab =
-  | 'play'
-  | 'review'
-  | 'studio'
-  | 'custom'
-  | 'academy'
-  | 'explorer'
-  | 'scouting'
-  | 'history';
+type NavTab = AppTabId;
+
+const TOOLS_TABS: ReadonlySet<AppTabId> = new Set(['studio', 'custom', 'explorer']);
 
 interface PendingConfirm {
   title: string;
@@ -165,22 +185,79 @@ interface PendingConfirm {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('play');
+  const { activeTab, scoutingUsername, navigate } = useAppRouter();
+  const isTouchDevice = useTouchDevice();
+  const setActiveTab = useCallback(
+    (tab: NavTab) => {
+      navigate(tab);
+    },
+    [navigate]
+  );
+
+  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<NavTab, boolean>>>(() => ({
+    [activeTab]: true,
+  }));
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [legalDocTab, setLegalDocTab] = useState<LegalDocTab | null>(null);
+  const [persistedStudioState, setPersistedStudioState] =
+    useState<PersistedMotionStudioState | null>(null);
   const [motionEditSource, setMotionEditSource] = useState<MotionEditSource | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(
+    () => !loadSettings().onboardingDismissed
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [savedGames, setSavedGames] = useState<SavedGameSummary[]>(() => loadSavedGames());
   const [academyProgress, setAcademyProgress] = useState<AcademyProgress>(() => loadAcademyProgress());
+  const [tabResetNonce, setTabResetNonce] = useState<Record<string, number>>({});
+  const toolsDropdownRef = useRef<HTMLDivElement | null>(null);
 
-  // Engine readiness & variant state
-  const [engineStatus, setEngineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [engineError, setEngineError] = useState<string | null>(null);
-  const [activeEngineName, setActiveEngineName] = useState<string>('Stockfish');
-  const [activeEngineVariant, setActiveEngineVariant] = useState<EngineVariant>(settings.engineVariant);
-  const [engineFallbackNotice, setEngineFallbackNotice] = useState<string | null>(null);
+  // Track visited tabs so heavy non-WebGL tabs (Kustom, Scouting) stay mounted once opened
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+    setToolsMenuOpen(false);
+    setMobileMoreOpen(false);
+  }, [activeTab]);
+
+  // Close desktop "Alat" dropdown on outside click or Escape
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (toolsDropdownRef.current && !toolsDropdownRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setToolsMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [toolsMenuOpen]);
+
+  // Hydrate IndexedDB histories & scouting caches automatically on startup
+  useEffect(() => {
+    let mounted = true;
+    void hydrateSavedGamesFromIndexedDb().then((games) => {
+      if (mounted) setSavedGames(games);
+    });
+    void import('./services/chessComScouting')
+      .then((m) => m.hydrateScoutingCacheFromIndexedDb())
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // Active game setup
   const [difficulty, setDifficulty] = useState<DifficultyPreset>(DIFFICULTY_PRESETS[2]);
+  const [timeControlId, setTimeControlId] = useState<TimeControlId>(
+    () => loadSettings().timeControlId ?? 'none'
+  );
   const [cloningOpponent, setCloningOpponent] = useState<PlayerCloningProfile | null>(null);
   const [cloningLastDecision, setCloningLastDecision] = useState<CloningMoveDecision | null>(null);
   const [playerColor, setPlayerColor] = useState<PieceColor>('w');
@@ -237,14 +314,16 @@ export function App() {
   const reviewBranchNonceRef = useRef<number>(0);
   const cloningOpponentRef = useRef<PlayerCloningProfile | null>(null);
   const settingsRef = useRef<AppSettings>(settings);
+  const timeControlIdRef = useRef<TimeControlId>(timeControlId);
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
-  const bootVariantInitializedRef = useRef<boolean>(false);
   const queuedPremoveRef = useRef<PremoveAction | null>(null);
   const pgnCopyTimerRef = useRef<number | null>(null);
   const postGameReviewRef = useRef<HTMLDivElement | null>(null);
   const executePlayerMoveRef = useRef<
     ((from: string, to: string, promotion?: PieceType) => boolean) | null
   >(null);
+  const applyClockIncrementRef = useRef<((movedColor: PieceColor) => void) | null>(null);
+  const resetClockRef = useRef<((nextId?: TimeControlId) => void) | null>(null);
 
   useEffect(() => {
     movesRef.current = moves;
@@ -302,7 +381,15 @@ export function App() {
   useEffect(() => {
     settingsRef.current = settings;
     saveSettings(settings);
+    configureChessSfx({
+      enabled: settings.soundEnabled ?? true,
+      volume: typeof settings.soundVolume === 'number' ? settings.soundVolume : 0.7,
+    });
   }, [settings]);
+
+  useEffect(() => {
+    timeControlIdRef.current = timeControlId;
+  }, [timeControlId]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = settings.boardTheme;
@@ -326,71 +413,46 @@ export function App() {
     setIsAnalyzing(false);
   }, []);
 
-  // Initialize or hot-switch Stockfish WebAssembly workers (#4)
-  useEffect(() => {
-    let active = true;
-    const isInitialBoot = !bootVariantInitializedRef.current;
-    bootVariantInitializedRef.current = true;
-
-    setEngineStatus('loading');
-    setEngineError(null);
-    setEngineFallbackNotice(null);
+  const handleEngineReadyAfterBoot = useCallback(() => {
     preMoveAnalysisCacheRef.current.clear();
+    const targetFen =
+      movesRef.current.length > 0
+        ? movesRef.current[movesRef.current.length - 1].fenAfter
+        : gameStartFenRef.current;
 
-    const shouldReuseBoot =
-      isInitialBoot ||
-      (stockfishService.hasBooted() && stockfishService.getVariant() === settings.engineVariant);
-
-    const bootPromise = shouldReuseBoot
-      ? stockfishService.ensureReady(settings.engineVariant)
-      : stockfishService.switchVariant(settings.engineVariant);
-
-    bootPromise
-      .then(async ({ activeVariant, engineName, fellBack }) => {
-        if (!active) return;
-        setActiveEngineVariant(activeVariant);
-        setActiveEngineName(engineName);
-        if (fellBack) {
-          setEngineFallbackNotice(
-            `Gagal memuat ${settings.engineVariant === 'sf19-full' ? 'Stockfish 19 Full NNUE (CDN 99 MB)' : settings.engineVariant}; otomatis menggunakan fallback lokal (${activeVariant}).`
-          );
-        }
-        setEngineStatus('ready');
-
-        const targetFen =
-          movesRef.current.length > 0
-            ? movesRef.current[movesRef.current.length - 1].fenAfter
-            : gameStartFenRef.current;
-
-        const myLiveNonce = ++liveAnalysisNonceRef.current;
-        beginAnalysis();
-        try {
-          const initial = await stockfishService.analyzePosition(targetFen, {
-            depth: 12,
-            multiPv: 3,
-            moveTimeMs: 650,
-          });
-          if (!active) return;
-          preMoveAnalysisCacheRef.current.set(targetFen, initial);
-          if (liveAnalysisNonceRef.current === myLiveNonce && displayedFenRef.current === targetFen) {
-            setLiveAnalysis(initial);
-          }
-        } catch {
-          // Ignore superseded boot analysis
-        } finally {
-          if (active) endAnalysis();
+    const myLiveNonce = ++liveAnalysisNonceRef.current;
+    beginAnalysis();
+    void stockfishService
+      .analyzePosition(targetFen, {
+        depth: 12,
+        multiPv: 3,
+        moveTimeMs: 650,
+      })
+      .then((initial) => {
+        preMoveAnalysisCacheRef.current.set(targetFen, initial);
+        if (liveAnalysisNonceRef.current === myLiveNonce && displayedFenRef.current === targetFen) {
+          setLiveAnalysis(initial);
         }
       })
-      .catch((err) => {
-        if (!active) return;
-        setEngineStatus('error');
-        setEngineError(err instanceof Error ? err.message : 'Gagal memuat Stockfish WebAssembly.');
+      .catch(() => {
+        // Ignore superseded boot analysis
+      })
+      .finally(() => {
+        endAnalysis();
       });
+  }, [beginAnalysis, endAnalysis]);
 
-    return () => {
-      active = false;
-    };
-  }, [settings.engineVariant, beginAnalysis, endAnalysis]);
+  const {
+    engineStatus,
+    engineError,
+    activeEngineName,
+    activeEngineVariant,
+    engineFallbackNotice,
+    downloadProgress: engineDownloadProgress,
+  } = useEngineLifecycle({
+    desiredVariant: settings.engineVariant,
+    onEngineReady: handleEngineReadyAfterBoot,
+  });
 
   // Keyboard navigation for moves & What-If variation branches (suppressed while any dialog is open)
   useEffect(() => {
@@ -616,10 +678,12 @@ export function App() {
       const isCustomStart = gameStartFenRef.current !== START_FEN;
       const op = !isCustomStart ? detectOpening(finalMoves.map((m) => m.san)) : null;
       const activeClone = cloningOpponentRef.current;
+      const activeTc = TIME_CONTROL_PRESETS.find((p) => p.id === timeControlIdRef.current);
       const summary: SavedGameSummary = {
         id: currentGameIdRef.current,
         dateIso: new Date().toISOString(),
         startFen: isCustomStart ? gameStartFenRef.current : undefined,
+        timeControlLabel: activeTc && activeTc.id !== 'none' ? activeTc.label : undefined,
         playerColor: pColor,
         difficultyName: activeClone ? `VS Cloning · ${activeClone.displayUsername}` : diff.name,
         difficultyElo: activeClone ? activeClone.targetElo : diff.elo,
@@ -823,6 +887,14 @@ export function App() {
 
         // Append bot move via functional merge so finalized player analysis is NEVER overwritten
         updateMovesSafe((prev) => (prev.some((m) => m.ply === botPly) ? prev : [...prev, botRecord]));
+        applyClockIncrementRef.current?.(botColor);
+        playMoveSfxFromFlags({
+          isCheckmate: facts.isCheckmate,
+          isCheck: facts.isCheck,
+          isPromotion: facts.isPromotion,
+          isCastling: facts.isCastling,
+          isCapture: facts.isCapture,
+        });
         setViewPly(botPly);
         setIsBotThinking(false);
 
@@ -945,6 +1017,7 @@ export function App() {
       setChatLoading(false);
       setIsBotThinking(false);
       resetAnalysisState();
+      resetClockRef.current?.(timeControlIdRef.current);
       preMoveAnalysisCacheRef.current.clear();
 
       await stockfishService.newGame();
@@ -1036,6 +1109,7 @@ export function App() {
       setChatLoading(false);
       setIsBotThinking(false);
       resetAnalysisState();
+      resetClockRef.current?.(timeControlIdRef.current);
       preMoveAnalysisCacheRef.current.clear();
       setActiveTab('play');
 
@@ -1169,6 +1243,7 @@ export function App() {
       setChatLoading(false);
       setIsBotThinking(false);
       resetAnalysisState();
+      resetClockRef.current?.(timeControlIdRef.current);
       preMoveAnalysisCacheRef.current.clear();
       setActiveTab('play');
 
@@ -1298,6 +1373,14 @@ export function App() {
       updateMovesSafe((prev) =>
         prev.some((m) => m.ply === playerPly) ? prev : [...prev, provisionalRecord]
       );
+      applyClockIncrementRef.current?.(playerColor);
+      playMoveSfxFromFlags({
+        isCheckmate: provisionalFacts.isCheckmate,
+        isCheck: provisionalFacts.isCheck,
+        isPromotion: provisionalFacts.isPromotion,
+        isCastling: provisionalFacts.isCastling,
+        isCapture: provisionalFacts.isCapture,
+      });
       setViewPly(playerPly);
       setFocusedMovePly(playerPly);
 
@@ -2398,10 +2481,65 @@ export function App() {
     isViewingLatest &&
     displayedChess.turn() !== playerColor;
 
+  const handleClockTimeout = useCallback(
+    (flaggedColor: PieceColor) => {
+      if (gameOverState || isReviewModeRef.current) return;
+      sessionNonceRef.current += 1;
+      setQueuedPremove(null);
+      setIsBotThinking(false);
+      const result: SavedGameSummary['result'] = flaggedColor === playerColor ? 'loss' : 'win';
+      const reason =
+        flaggedColor === playerColor
+          ? 'Waktu kamu habis (Kalah waktu / Flag)'
+          : 'Waktu lawan habis (Menang waktu)';
+      playChessSfx('gameEnd');
+      setGameOverState({ result, reason });
+      setIsReviewMode(false);
+      setGameOverModalOpen(true);
+      persistGame(movesRef.current, result, reason, playerColor, difficulty);
+    },
+    [gameOverState, playerColor, difficulty, persistGame]
+  );
+
+  const liveActiveTurn: PieceColor = useMemo(() => {
+    try {
+      return new Chess(currentLiveFen).turn() as PieceColor;
+    } catch {
+      return 'w';
+    }
+  }, [currentLiveFen]);
+
+  const chessClock = useChessClock({
+    presetId: timeControlId,
+    running:
+      activeTab === 'play' &&
+      !gameOverState &&
+      !isReviewMode &&
+      !liveFideStatus.isAutomaticOver &&
+      moves.length > 0,
+    activeTurn: liveActiveTurn,
+    onTimeout: handleClockTimeout,
+    onLowTime: () => playChessSfx('clockLow'),
+  });
+
+  useEffect(() => {
+    applyClockIncrementRef.current = chessClock.applyIncrementForSide;
+    resetClockRef.current = chessClock.resetClock;
+  }, [chessClock.applyIncrementForSide, chessClock.resetClock]);
+
+  const opponentClockMs = opponentColor === 'w' ? chessClock.whiteMs : chessClock.blackMs;
+  const playerClockMs = playerColor === 'w' ? chessClock.whiteMs : chessClock.blackMs;
+  const isOpponentClockLow = opponentColor === 'w' ? chessClock.isWhiteLow : chessClock.isBlackLow;
+  const isPlayerClockLow = playerColor === 'w' ? chessClock.isWhiteLow : chessClock.isBlackLow;
+
+  const isToolsTabActive = TOOLS_TABS.has(activeTab);
+
   const engineBadgeLabel =
     engineStatus === 'loading'
       ? settings.engineVariant === 'sf19-full'
-        ? 'Unduh SF 19 Full...'
+        ? engineDownloadProgress.status === 'downloading' && engineDownloadProgress.percent !== null
+          ? `SF 19 Full ${engineDownloadProgress.percent}%`
+          : 'Unduh SF 19 Full...'
         : 'Memuat WASM...'
       : engineStatus === 'error'
       ? 'Engine Gagal'
@@ -2411,29 +2549,196 @@ export function App() {
       ? 'SF 19 Lite'
       : 'SF 10';
 
+  const handleDismissOnboarding = () => {
+    setOnboardingOpen(false);
+    if (!settings.onboardingDismissed) {
+      setSettings((s) => ({ ...s, onboardingDismissed: true }));
+    }
+  };
+
   return (
     <div className="min-h-screen ui-canvas text-slate-100 flex flex-col">
-      {/* Top Navigation Header */}
+      {/* Compact Sticky Header: <= 52px on Mobile, 64px on Desktop with 0 horizontal overflow at 1280px */}
       <header className="sticky top-0 z-30 border-b ui-header backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 lg:py-0 lg:h-16 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5 lg:gap-3">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="w-9 h-9 rounded-xl ui-brand-badge flex items-center justify-center shadow-lg text-white font-black text-lg shrink-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 h-[52px] lg:h-16 flex items-center justify-between gap-2 lg:gap-3">
+          {/* Brand */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('play')}
+            className="flex items-center gap-2 shrink-0 text-left group"
+          >
+            <div className="w-8 h-8 lg:w-9 lg:h-9 rounded-xl ui-brand-badge flex items-center justify-center shadow-lg text-white font-black text-base lg:text-lg shrink-0">
               ♞
             </div>
             <div className="leading-tight">
-              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap">
+              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap group-hover:text-accent-light transition-colors">
                 Karsa Catur
               </h1>
               <p className="text-[11px] text-slate-400 hidden 2xl:block whitespace-nowrap">
                 Stockfish WASM + Hybrid AI Coach
               </p>
             </div>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-2 lg:order-3 shrink-0">
+          {/* Desktop Navigation: 5 Primary Tabs + "Alat" Dropdown (Zero Overflow at 1280x800) */}
+          <nav
+            aria-label="Navigasi Utama"
+            className="hidden lg:flex items-center gap-1 ui-surface border p-1 rounded-xl shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab('play')}
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'play' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Swords className="w-4 h-4 shrink-0" />
+              <span>Bermain</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('review')}
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'review' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Link2 className="w-4 h-4 shrink-0" />
+              <span>Review</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('academy')}
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'academy' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4 shrink-0" />
+              <span>Akademi</span>
+              <span className="hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-accent-light">
+                {academyProgress.solvedDrillIds.length}/{totalDrills}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('scouting')}
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'scouting' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Radar className="w-4 h-4 shrink-0" />
+              <span>Scouting</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                activeTab === 'history' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <History className="w-4 h-4 shrink-0" />
+              <span>Riwayat</span>
+              {savedGames.length > 0 && (
+                <span className="hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-slate-300">
+                  {savedGames.length}
+                </span>
+              )}
+            </button>
+
+            {/* Dropdown "Alat" (Studio, Kustom, Explorer) */}
+            <div ref={toolsDropdownRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={toolsMenuOpen}
+                onClick={() => setToolsMenuOpen((o) => !o)}
+                className={`px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                  isToolsTabActive ? 'btn-accent shadow' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Wrench className="w-4 h-4 shrink-0" />
+                <span>
+                  {activeTab === 'studio'
+                    ? 'Alat · Studio'
+                    : activeTab === 'custom'
+                    ? 'Alat · Kustom'
+                    : activeTab === 'explorer'
+                    ? 'Alat · Explorer'
+                    : 'Alat'}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {toolsMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 rounded-2xl ui-surface-solid border border-slate-700/90 shadow-2xl p-1.5 space-y-1 z-50"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setActiveTab('studio')}
+                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${
+                      activeTab === 'studio'
+                        ? 'bg-accent-soft text-accent-light border border-accent'
+                        : 'text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Clapperboard className="w-4 h-4 text-accent shrink-0" />
+                    <div>
+                      <div>Motion Studio</div>
+                      <div className="text-[10px] font-normal text-slate-400">
+                        Generator Video 3D MP4
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setActiveTab('custom')}
+                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${
+                      activeTab === 'custom'
+                        ? 'bg-accent-soft text-accent-light border border-accent'
+                        : 'text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Wrench className="w-4 h-4 text-accent shrink-0" />
+                    <div>
+                      <div>Papan Kustom</div>
+                      <div className="text-[10px] font-normal text-slate-400">
+                        Susun Posisi &amp; Langkah Terbaik
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setActiveTab('explorer')}
+                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${
+                      activeTab === 'explorer'
+                        ? 'bg-accent-soft text-accent-light border border-accent'
+                        : 'text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Compass className="w-4 h-4 text-accent shrink-0" />
+                    <div>
+                      <div>Opening Explorer</div>
+                      <div className="text-[10px] font-normal text-slate-400">
+                        3.911 Teori ECO &amp; Master DB
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+          </nav>
+
+          {/* Right Action Controls (Engine badge + Help + Settings with explicit aria-label) */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div
               title={activeEngineName}
-              className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-mono px-2 sm:px-2.5 py-1.5 rounded-lg border whitespace-nowrap ${
                 engineStatus === 'ready'
                   ? 'bg-accent-soft border-accent text-accent-light'
                   : engineStatus === 'error'
@@ -2453,114 +2758,39 @@ export function App() {
 
             <button
               type="button"
+              onClick={() => setOnboardingOpen(true)}
+              aria-label="Panduan Cepat"
+              title="Panduan Cepat"
+              className="p-2 rounded-xl ui-surface hover:border-accent border text-slate-300 hover:text-white transition-colors"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
+              aria-label="Pengaturan"
+              title="Pengaturan"
               className="relative px-2.5 sm:px-3 py-2 rounded-xl ui-surface hover:border-accent border text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Settings className="w-4 h-4" />
               <span className="hidden sm:inline">Pengaturan</span>
               <span
-                title={settings.geminiApiKey.trim() ? 'Gemini API terhubung' : 'Mode offline (belum ada API Key)'}
+                title={
+                  settings.geminiApiKey.trim()
+                    ? 'Gemini API terhubung'
+                    : 'Mode offline (belum ada API Key)'
+                }
                 className={`w-2 h-2 rounded-full ${
                   settings.geminiApiKey.trim() ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
               />
             </button>
           </div>
-
-          <nav className="w-full lg:w-auto lg:order-2 grid grid-cols-4 sm:grid-cols-8 lg:flex items-center gap-1 ui-surface border p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={() => setActiveTab('play')}
-              className={`px-1.5 sm:px-2 lg:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'play' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Swords className="w-4 h-4 shrink-0" />
-              <span>Bermain</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('review')}
-              className={`px-1.5 sm:px-2 lg:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'review' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Link2 className="w-4 h-4 shrink-0" />
-              <span>Review</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('studio')}
-              className={`px-1.5 sm:px-2 lg:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'studio' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Clapperboard className="w-4 h-4 shrink-0" />
-              <span>Studio</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('custom')}
-              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'custom' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Wrench className="w-4 h-4 shrink-0" />
-              <span>Kustom</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('academy')}
-              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'academy' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <GraduationCap className="w-4 h-4 shrink-0" />
-              <span>Akademi</span>
-              <span className="hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-accent-light">
-                {academyProgress.solvedDrillIds.length}/{totalDrills}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('explorer')}
-              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'explorer' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Compass className="w-4 h-4 shrink-0" />
-              <span>Explorer</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('scouting')}
-              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'scouting' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Radar className="w-4 h-4 shrink-0" />
-              <span>Scouting</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`px-1.5 sm:px-2.5 lg:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all whitespace-nowrap ${
-                activeTab === 'history' ? 'btn-accent shadow' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <History className="w-4 h-4 shrink-0" />
-              <span>Riwayat</span>
-              {savedGames.length > 0 && (
-                <span className="hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-slate-950/60 text-slate-300">
-                  {savedGames.length}
-                </span>
-              )}
-            </button>
-          </nav>
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-5">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-5">
         {engineError && activeTab === 'play' && (
           <div className="mb-4 rounded-xl bg-rose-500/15 border border-rose-500/40 p-3.5 text-sm text-rose-200 flex items-center gap-2">
             <AlertCircle className="w-5 h-5 shrink-0" />
@@ -2619,6 +2849,31 @@ export function App() {
                     </select>
                   </div>
                 )}
+
+                {/* Time Control Selector */}
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="time-control-select" className="text-xs font-semibold text-slate-400 inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-accent" />
+                    <span className="hidden sm:inline">Waktu:</span>
+                  </label>
+                  <select
+                    id="time-control-select"
+                    aria-label="Kontrol waktu permainan"
+                    value={timeControlId}
+                    onChange={(e) => {
+                      const nextId = e.target.value as TimeControlId;
+                      setTimeControlId(nextId);
+                      setSettings((s) => ({ ...s, timeControlId: nextId }));
+                    }}
+                    className="rounded-lg ui-surface-deep border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100 focus:border-accent focus:outline-none"
+                  >
+                    {TIME_CONTROL_PRESETS.map((tc) => (
+                      <option key={tc.id} value={tc.id}>
+                        {tc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
                 <div className="inline-flex rounded-lg ui-surface-deep border border-slate-800 p-0.5 text-xs">
                   <button
@@ -2761,7 +3016,7 @@ export function App() {
                           </>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400 truncate">
+                      <div className="text-[11px] text-slate-400 line-clamp-2 leading-snug">
                         {isBotThinking ? (
                           <span className="text-accent inline-flex items-center gap-1">
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -2785,9 +3040,25 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded ui-surface-deep border border-slate-800 text-slate-300 shrink-0">
-                    {playerColor === 'w' ? 'Hitam' : 'Putih'}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {chessClock.isTimed && !isReviewMode && (
+                      <div
+                        data-chess-clock="opponent"
+                        className={`px-2.5 py-1 rounded-lg font-mono text-sm font-extrabold border tabular-nums transition-colors ${
+                          isOpponentClockLow
+                            ? 'bg-rose-600/25 border-rose-500 text-rose-200 animate-pulse'
+                            : liveActiveTurn === opponentColor && moves.length > 0 && !gameOverState
+                            ? 'bg-accent-soft border-accent text-white'
+                            : 'ui-surface-deep border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {formatClockMs(opponentClockMs)}
+                      </div>
+                    )}
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded ui-surface-deep border border-slate-800 text-slate-300">
+                      {playerColor === 'w' ? 'Hitam' : 'Putih'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Official FIDE Draw Claim Banner (#2) */}
@@ -2972,7 +3243,9 @@ export function App() {
                           : canBranchInPostGame
                           ? 'Mode Review • geser buah di papan untuk coba cabang variasi (What-If)'
                           : canInteractWithBoard
-                          ? 'Giliran kamu • klik-kanan & geser untuk panah kalkulasi'
+                          ? isTouchDevice
+                            ? 'Giliran kamu • ketuk atau geser bidak untuk melangkah'
+                            : 'Giliran kamu • klik-kanan & geser untuk panah kalkulasi'
                           : isBotThinking
                           ? 'Menunggu balasan • gerakkan buahmu sekarang untuk premove'
                           : 'Sedang meninjau riwayat langkah'}
@@ -2986,14 +3259,30 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                  {!hideCoachVisuals && playerStats.playerMoveCount > 0 && (
-                    <div className="text-right">
-                      <div className="text-[10px] text-slate-400 uppercase tracking-wider">Akurasi</div>
-                      <div className="text-sm font-extrabold font-mono text-accent">
-                        {playerStats.accuracy}%
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {chessClock.isTimed && !isReviewMode && (
+                      <div
+                        data-chess-clock="player"
+                        className={`px-2.5 py-1 rounded-lg font-mono text-sm font-extrabold border tabular-nums transition-colors ${
+                          isPlayerClockLow
+                            ? 'bg-rose-600/25 border-rose-500 text-rose-200 animate-pulse'
+                            : liveActiveTurn === playerColor && moves.length > 0 && !gameOverState
+                            ? 'bg-accent-soft border-accent text-white'
+                            : 'ui-surface-deep border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {formatClockMs(playerClockMs)}
                       </div>
-                    </div>
-                  )}
+                    )}
+                    {!hideCoachVisuals && playerStats.playerMoveCount > 0 && (
+                      <div className="text-right">
+                        <div className="text-[10px] text-slate-400 uppercase tracking-wider">Akurasi</div>
+                        <div className="text-sm font-extrabold font-mono text-accent">
+                          {playerStats.accuracy}%
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Board Action Buttons */}
@@ -3732,120 +4021,286 @@ export function App() {
         {/* TAB 2: REVIEW GAME DARI LINK CHESS.COM / PGN                          */}
         {/* ===================================================================== */}
         {activeTab === 'review' && (
-          <Suspense fallback={<TabLoadingFallback label="Review Game" />}>
-            <LinkGameReviewView
-              boardTheme={settings.boardTheme}
-              engineReady={engineStatus === 'ready'}
-              activeEngineLabel={engineBadgeLabel}
-              geminiApiKey={settings.geminiApiKey}
-              geminiModel={settings.geminiModel}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onCreateMotionEdit={(src) => {
-                setMotionEditSource(src);
-                setActiveTab('studio');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            />
-          </Suspense>
+          <ErrorBoundary
+            key={`err-review-${tabResetNonce.review ?? 0}`}
+            scopeLabel="Review Game"
+            onResetTab={() => setTabResetNonce((p) => ({ ...p, review: (p.review ?? 0) + 1 }))}
+          >
+            <Suspense fallback={<TabLoadingFallback label="Review Game" />}>
+              <LinkGameReviewView
+                boardTheme={settings.boardTheme}
+                engineReady={engineStatus === 'ready'}
+                activeEngineLabel={engineBadgeLabel}
+                geminiApiKey={settings.geminiApiKey}
+                geminiModel={settings.geminiModel}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onCreateMotionEdit={(src) => {
+                  setMotionEditSource(src);
+                  setActiveTab('studio');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 3: MOTION CHESS EDIT STUDIO (WEBGL 2.5D/3D + MP4 EXPORTER)        */}
+        {/* TAB 3: MOTION CHESS EDIT STUDIO (persisted state, releases WebGL when hidden) */}
         {/* ===================================================================== */}
         {activeTab === 'studio' && (
-          <Suspense fallback={<TabLoadingFallback label="Motion Chess Edit Studio" />}>
-            <MotionEditStudioView
-              initialSource={motionEditSource}
-              engineReady={engineStatus === 'ready'}
-              onClearInitialSource={() => setMotionEditSource(null)}
-            />
-          </Suspense>
+          <ErrorBoundary
+            key={`err-studio-${tabResetNonce.studio ?? 0}`}
+            scopeLabel="Motion Studio"
+            onResetTab={() => setTabResetNonce((p) => ({ ...p, studio: (p.studio ?? 0) + 1 }))}
+          >
+            <Suspense fallback={<TabLoadingFallback label="Motion Chess Edit Studio" />}>
+              <MotionEditStudioView
+                initialSource={motionEditSource}
+                engineReady={engineStatus === 'ready'}
+                persistedState={persistedStudioState}
+                onPersistState={setPersistedStudioState}
+                onClearInitialSource={() => setMotionEditSource(null)}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 3: PAPAN KUSTOM (BOARD EDITOR + LANGKAH TERBAIK ENGINE)           */}
+        {/* TAB 4: PAPAN KUSTOM (Mount-once CSS hidden to preserve edited positions) */}
         {/* ===================================================================== */}
-        {activeTab === 'custom' && (
-          <Suspense fallback={<TabLoadingFallback label="Papan Kustom" />}>
-            <CustomBoardView
-              boardTheme={settings.boardTheme}
-              engineReady={engineStatus === 'ready'}
-              onPlayAgainstStockfish={(fen, chosenColor) =>
-                requestPracticeCustomFen(fen, chosenColor)
-              }
-            />
-          </Suspense>
+        {visitedTabs.custom && (
+          <div className={activeTab === 'custom' ? '' : 'hidden'}>
+            <ErrorBoundary
+              key={`err-custom-${tabResetNonce.custom ?? 0}`}
+              scopeLabel="Papan Kustom"
+              onResetTab={() => setTabResetNonce((p) => ({ ...p, custom: (p.custom ?? 0) + 1 }))}
+            >
+              <Suspense fallback={<TabLoadingFallback label="Papan Kustom" />}>
+                <CustomBoardView
+                  boardTheme={settings.boardTheme}
+                  engineReady={engineStatus === 'ready'}
+                  onPlayAgainstStockfish={(fen, chosenColor) =>
+                    requestPracticeCustomFen(fen, chosenColor)
+                  }
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 3: AKADEMI TEORI & LATIHAN INTERAKTIF                             */}
+        {/* TAB 5: AKADEMI TEORI & LATIHAN INTERAKTIF                             */}
         {/* ===================================================================== */}
         {activeTab === 'academy' && (
-          <Suspense fallback={<TabLoadingFallback label="Akademi Catur" />}>
-            <AcademyView
-              progress={academyProgress}
-              boardTheme={settings.boardTheme}
-              onMarkDrillSolved={handleMarkDrillSolved}
-              onMarkLessonCompleted={handleMarkLessonCompleted}
-              onOpenExplorer={() => setActiveTab('explorer')}
-            />
-          </Suspense>
+          <ErrorBoundary
+            key={`err-academy-${tabResetNonce.academy ?? 0}`}
+            scopeLabel="Akademi Catur"
+            onResetTab={() => setTabResetNonce((p) => ({ ...p, academy: (p.academy ?? 0) + 1 }))}
+          >
+            <Suspense fallback={<TabLoadingFallback label="Akademi Catur" />}>
+              <AcademyView
+                progress={academyProgress}
+                boardTheme={settings.boardTheme}
+                onMarkDrillSolved={handleMarkDrillSolved}
+                onMarkLessonCompleted={handleMarkLessonCompleted}
+                onOpenExplorer={() => setActiveTab('explorer')}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 3: ANALISIS MANDIRI & OPENING EXPLORER                            */}
+        {/* TAB 6: ANALISIS MANDIRI & OPENING EXPLORER                            */}
         {/* ===================================================================== */}
         {activeTab === 'explorer' && (
-          <Suspense fallback={<TabLoadingFallback label="Opening Explorer" />}>
-            <OpeningExplorerView
-              boardTheme={settings.boardTheme}
-              engineReady={engineStatus === 'ready'}
-              onPracticePosition={(fen, sanMoves, orient) =>
-                requestPracticeFromExplorer(fen, sanMoves, orient)
-              }
-              onOpenCustomBoard={() => setActiveTab('custom')}
-            />
-          </Suspense>
+          <ErrorBoundary
+            key={`err-explorer-${tabResetNonce.explorer ?? 0}`}
+            scopeLabel="Opening Explorer"
+            onResetTab={() => setTabResetNonce((p) => ({ ...p, explorer: (p.explorer ?? 0) + 1 }))}
+          >
+            <Suspense fallback={<TabLoadingFallback label="Opening Explorer" />}>
+              <OpeningExplorerView
+                boardTheme={settings.boardTheme}
+                engineReady={engineStatus === 'ready'}
+                onPracticePosition={(fen, sanMoves, orient) =>
+                  requestPracticeFromExplorer(fen, sanMoves, orient)
+                }
+                onOpenCustomBoard={() => setActiveTab('custom')}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 4: SCOUTING AKUN CHESS.COM                                        */}
+        {/* TAB 7: SCOUTING AKUN CHESS.COM (Mount-once CSS hidden to preserve results) */}
         {/* ===================================================================== */}
-        {activeTab === 'scouting' && (
-          <Suspense fallback={<TabLoadingFallback label="Scouting Chess.com" />}>
-            <ScoutingView
-              boardTheme={settings.boardTheme}
-              geminiApiKey={settings.geminiApiKey}
-              geminiModel={settings.geminiModel}
-              engineReady={engineStatus === 'ready'}
-              activeEngineLabel={engineBadgeLabel}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onStartVsCloning={requestStartVsCloning}
-              onCreateMotionEdit={(src) => {
-                setMotionEditSource(src);
-                setActiveTab('studio');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-            />
-          </Suspense>
+        {visitedTabs.scouting && (
+          <div className={activeTab === 'scouting' ? '' : 'hidden'}>
+            <ErrorBoundary
+              key={`err-scouting-${tabResetNonce.scouting ?? 0}`}
+              scopeLabel="Scouting"
+              onResetTab={() => setTabResetNonce((p) => ({ ...p, scouting: (p.scouting ?? 0) + 1 }))}
+            >
+              <Suspense fallback={<TabLoadingFallback label="Scouting Chess.com" />}>
+                <ScoutingView
+                  boardTheme={settings.boardTheme}
+                  geminiApiKey={settings.geminiApiKey}
+                  geminiModel={settings.geminiModel}
+                  engineReady={engineStatus === 'ready'}
+                  activeEngineLabel={engineBadgeLabel}
+                  initialUsername={scoutingUsername}
+                  onUsernameChange={(user) =>
+                    navigate('scouting', { scoutingUsername: user, replace: false })
+                  }
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onStartVsCloning={requestStartVsCloning}
+                  onCreateMotionEdit={(src) => {
+                    setMotionEditSource(src);
+                    setActiveTab('studio');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
         )}
 
         {/* ===================================================================== */}
-        {/* TAB 5: RIWAYAT & PROGRES                                              */}
+        {/* TAB 8: RIWAYAT & PROGRES                                              */}
         {/* ===================================================================== */}
         {activeTab === 'history' && (
-          <Suspense fallback={<TabLoadingFallback label="Riwayat Partai" />}>
-            <ReviewHistoryView
-              games={savedGames}
-              academyProgress={academyProgress}
-              onOpenReview={handleOpenSavedReview}
-              onDeleteGame={(id) => setSavedGames(deleteSavedGame(id))}
-              onGoToAcademy={() => setActiveTab('academy')}
-              onGoToPlay={() => setActiveTab('play')}
-            />
-          </Suspense>
+          <ErrorBoundary
+            key={`err-history-${tabResetNonce.history ?? 0}`}
+            scopeLabel="Riwayat Partai"
+            onResetTab={() => setTabResetNonce((p) => ({ ...p, history: (p.history ?? 0) + 1 }))}
+          >
+            <Suspense fallback={<TabLoadingFallback label="Riwayat Partai" />}>
+              <ReviewHistoryView
+                games={savedGames}
+                academyProgress={academyProgress}
+                onOpenReview={handleOpenSavedReview}
+                onDeleteGame={(id) => setSavedGames(deleteSavedGame(id))}
+                onGoToAcademy={() => setActiveTab('academy')}
+                onGoToPlay={() => setActiveTab('play')}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </main>
+
+      {/* Global Legal & Open-Source Attribution Footer */}
+      <GlobalLegalFooter
+        onOpenDoc={(tab) => setLegalDocTab(tab)}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
+      />
+
+      {/* Mobile "Lainnya" Drawer Sheet */}
+      {mobileMoreOpen && (
+        <div
+          className="no-print fixed inset-0 z-40 lg:hidden bg-slate-950/70 backdrop-blur-xs flex items-end"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileMoreOpen(false);
+          }}
+        >
+          <div className="w-full ui-surface-solid border-t border-slate-700 rounded-t-2xl p-4 pb-20 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Menu Alat &amp; Lainnya
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                aria-label="Tutup menu lainnya"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {(
+                [
+                  { id: 'studio' as NavTab, label: 'Motion Studio', sub: 'Video 3D MP4', icon: Clapperboard },
+                  { id: 'custom' as NavTab, label: 'Papan Kustom', sub: 'Editor & Engine', icon: Wrench },
+                  { id: 'explorer' as NavTab, label: 'Opening Explorer', sub: '3.911 Teori ECO', icon: Compass },
+                  {
+                    id: 'history' as NavTab,
+                    label: `Riwayat (${savedGames.length})`,
+                    sub: 'Progres & Review',
+                    icon: History,
+                  },
+                ]
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`p-3 rounded-xl border text-left flex items-center gap-2.5 min-h-[54px] transition-colors ${
+                      active
+                        ? 'bg-accent-soft border-accent text-accent-light'
+                        : 'ui-surface-deep border-slate-800 text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0 text-accent" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{item.label}</div>
+                      <div className="text-[10px] text-slate-400 truncate">{item.sub}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      <nav
+        aria-label="Navigasi Bawah Mobile"
+        className="no-print fixed bottom-0 inset-x-0 z-30 lg:hidden ui-header border-t backdrop-blur-md"
+      >
+        <div className="grid grid-cols-5 h-14 max-w-lg mx-auto">
+          {(
+            [
+              { id: 'play' as NavTab, label: 'Bermain', icon: Swords },
+              { id: 'academy' as NavTab, label: 'Akademi', icon: GraduationCap },
+              { id: 'scouting' as NavTab, label: 'Scouting', icon: Radar },
+              { id: 'review' as NavTab, label: 'Review', icon: Link2 },
+            ]
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
+                  active ? 'text-accent-light' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((o) => !o)}
+            aria-expanded={mobileMoreOpen}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
+              mobileMoreOpen || isToolsTabActive || activeTab === 'history'
+                ? 'text-accent-light'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Menu className="w-4 h-4" />
+            <span>Lainnya</span>
+          </button>
+        </div>
+      </nav>
 
       {settingsOpen && (
         <Suspense fallback={null}>
@@ -3855,10 +4310,30 @@ export function App() {
             activeEngineName={activeEngineName}
             engineFallbackNotice={engineFallbackNotice}
             onUpdate={(next) => setSettings(next)}
+            onBackupRestored={(restored) => {
+              setSettings(restored.settings);
+              setAcademyProgress(restored.academyProgress);
+              setSavedGames(restored.savedGames);
+            }}
             onClose={() => setSettingsOpen(false)}
           />
         </Suspense>
       )}
+
+      <OnboardingModal
+        open={onboardingOpen}
+        onSelectTrack={(tab) => {
+          handleDismissOnboarding();
+          setActiveTab(tab);
+        }}
+        onDismiss={handleDismissOnboarding}
+      />
+
+      <LegalModal
+        activeTab={legalDocTab}
+        onSelectTab={(tab) => setLegalDocTab(tab)}
+        onClose={() => setLegalDocTab(null)}
+      />
 
       <ConfirmModal
         open={Boolean(pendingConfirm)}

@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Chess, type Square } from 'chess.js';
 import {
   AlertCircle,
-  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
   Eraser,
@@ -21,6 +22,7 @@ import {
   Undo2,
   Wrench,
 } from 'lucide-react';
+import { useTouchDevice } from '../hooks/useTouchDevice';
 import { stockfishService } from '../services/stockfishEngine';
 import type {
   BoardArrow,
@@ -146,6 +148,8 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [playBotColor, setPlayBotColor] = useState<PieceColor>('w');
+  const [mobileHeroExpanded, setMobileHeroExpanded] = useState<boolean>(false);
+  const isTouchDevice = useTouchDevice();
 
   const analysisNonceRef = useRef<number>(0);
   const analysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
@@ -599,20 +603,41 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header Banner */}
-      <div className="ui-surface border rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      {/* Header Banner (collapsible description on mobile to keep board & palette immediately visible) */}
+      <div className="ui-surface border rounded-2xl p-3.5 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
         <div className="max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent">
-            <Wrench className="w-4 h-4" />
-            Papan Kustom (Board Editor) &amp; Kalkulator Langkah Terbaik
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-accent">
+              <Wrench className="w-4 h-4 shrink-0" />
+              Papan Kustom &amp; Kalkulator Terbaik
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileHeroExpanded((v) => !v)}
+              className="lg:hidden px-2 py-1 rounded-lg ui-surface-deep border border-slate-700 text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1"
+            >
+              {mobileHeroExpanded ? (
+                <>
+                  Ringkas <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  Info <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
           </div>
-          <h2 className="text-xl sm:text-2xl font-bold text-white mt-1">
+          <h2 className="text-base sm:text-xl font-bold text-white mt-0.5 sm:mt-1">
             Susun Posisi Sesuka Hati, Minta Langkah Terbaik Stockfish
           </h2>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1 leading-relaxed">
-            Letakkan, geser, atau hapus buah catur di petak mana pun (klik maupun drag &amp; drop).
-            Validator legalitas memastikan posisi aman sebelum Stockfish menghitung 3 langkah
-            terbaik beserta garis lanjutannya, lalu kamu bisa langsung mengujinya atau melawan bot.
+          <p
+            className={`${
+              mobileHeroExpanded ? 'block' : 'hidden lg:block'
+            } text-xs sm:text-sm text-slate-400 mt-1 leading-relaxed`}
+          >
+            Letakkan, geser, atau hapus buah catur di petak mana pun. Validator legalitas memastikan
+            posisi aman sebelum Stockfish menghitung 3 langkah terbaik beserta garis lanjutannya, lalu
+            kamu bisa langsung mengujinya atau melawan bot.
           </p>
         </div>
 
@@ -672,12 +697,14 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Piece Palette (in Edit Mode) + EvalBar + Board + Action Strip */}
         <div className="lg:col-span-7 space-y-3">
-          {/* Interactive Piece Palette (shown in Edit Mode) */}
+          {/* Interactive Piece Palette (sticky compact bar near board on mobile; standard card on desktop) */}
           {mode === 'edit' && (
-            <div className="ui-surface border rounded-2xl p-3.5 space-y-3 max-w-[600px] mx-auto lg:mx-0">
+            <div className="sticky top-[52px] z-20 lg:static ui-surface-solid lg:ui-surface border rounded-2xl p-2.5 sm:p-3.5 space-y-2.5 sm:space-y-3 max-w-[600px] mx-auto lg:mx-0 shadow-xl lg:shadow-none">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-200">
-                  Palet Buah (Klik lalu taruh di papan, atau Drag langsung)
+                <span className="text-[11px] sm:text-xs font-bold text-slate-200">
+                  {isTouchDevice
+                    ? 'Palet Buah (Ketuk buah lalu ketuk petak)'
+                    : 'Palet Buah (Klik lalu taruh di papan, atau Drag langsung)'}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -729,14 +756,22 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
                 </div>
               </div>
 
-              {/* White & Black piece shelves */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* White & Black piece shelves with high-contrast backing for dark black pieces */}
+              <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
                 {(['w', 'b'] as PieceColor[]).map((color) => (
                   <div
                     key={color}
-                    className="rounded-xl ui-surface-deep border border-slate-800 p-2 space-y-1.5"
+                    className={`rounded-xl border p-1.5 sm:p-2 space-y-1 sm:space-y-1.5 ${
+                      color === 'b'
+                        ? 'bg-slate-800/80 border-slate-600/80'
+                        : 'ui-surface-deep border-slate-800'
+                    }`}
                   >
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                    <div
+                      className={`text-[10px] font-bold uppercase tracking-wider px-1 ${
+                        color === 'b' ? 'text-slate-200' : 'text-slate-400'
+                      }`}
+                    >
                       Buah {color === 'w' ? 'Putih' : 'Hitam'}
                     </div>
                     <div className="grid grid-cols-6 gap-1">
@@ -755,13 +790,25 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
                             }}
                             title={`${PIECE_NAMES_ID[type]} ${color === 'w' ? 'Putih' : 'Hitam'} (klik atau drag ke papan)`}
                             aria-label={`${PIECE_NAMES_ID[type]} ${color === 'w' ? 'Putih' : 'Hitam'}`}
-                            className={`aspect-square rounded-lg p-1 border flex items-center justify-center transition-all cursor-grab active:cursor-grabbing ${
+                            className={`aspect-square rounded-lg p-0.5 sm:p-1 border flex items-center justify-center transition-all cursor-grab active:cursor-grabbing ${
                               selected
-                                ? 'bg-accent-soft border-accent ring-2 ring-amber-400/70 scale-105'
+                                ? color === 'b'
+                                  ? 'bg-slate-200 border-amber-400 ring-2 ring-amber-400/80 scale-105'
+                                  : 'bg-accent-soft border-accent ring-2 ring-amber-400/70 scale-105'
+                                : color === 'b'
+                                ? 'bg-slate-300/85 border-slate-400/70 hover:bg-slate-200 hover:border-accent'
                                 : 'bg-slate-800/70 border-slate-700/80 hover:border-accent hover:bg-slate-800'
                             }`}
                           >
-                            <ChessPieceSvg type={type} color={color} className="w-full h-full" />
+                            <ChessPieceSvg
+                              type={type}
+                              color={color}
+                              className={`w-full h-full ${
+                                color === 'b'
+                                  ? 'drop-shadow-[0_1px_1px_rgba(255,255,255,0.65)]'
+                                  : 'drop-shadow-xs'
+                              }`}
+                            />
                           </button>
                         );
                       })}
@@ -772,8 +819,17 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
 
               <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  Tip: <strong className="text-slate-200">Klik-kanan</strong> petak mana saja untuk
-                  menghapus buah, atau <strong className="text-slate-200">drag keluar papan</strong>.
+                  {isTouchDevice ? (
+                    <>
+                      Tip: Pilih alat <strong className="text-slate-200">Hapus</strong> lalu ketuk
+                      petak untuk menghapus buah, atau pilih <strong className="text-slate-200">Pindah</strong> untuk menggeser.
+                    </>
+                  ) : (
+                    <>
+                      Tip: <strong className="text-slate-200">Klik-kanan</strong> petak mana saja untuk
+                      menghapus buah, atau <strong className="text-slate-200">drag keluar papan</strong>.
+                    </>
+                  )}
                 </span>
                 <span className="font-mono text-slate-300">
                   {Object.keys(boardState.pieces).length} buah di papan
@@ -782,7 +838,7 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
             </div>
           )}
 
-          {/* Validation Alerts / Terminal Position Banner */}
+          {/* Validation Alerts (terminal insufficient-material notice lives strictly in Analysis card so it is never duplicated) */}
           {!validation.valid && (
             <div className="rounded-xl bg-rose-500/15 border border-rose-500/45 p-3.5 space-y-2 max-w-[600px] mx-auto lg:mx-0">
               <div className="flex items-start gap-2 text-xs text-rose-200">
@@ -813,13 +869,6 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
                   Perbaiki Otomatis: Ganti Giliran ke {boardState.turn === 'w' ? 'Hitam' : 'Putih'}
                 </button>
               )}
-            </div>
-          )}
-
-          {validation.valid && activeStatus.terminalMessage && (
-            <div className="rounded-xl bg-amber-500/15 border border-amber-500/45 px-3.5 py-2.5 text-xs text-amber-200 flex items-center gap-2 max-w-[600px] mx-auto lg:mx-0">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
-              <span className="font-semibold">{activeStatus.terminalMessage}</span>
             </div>
           )}
 

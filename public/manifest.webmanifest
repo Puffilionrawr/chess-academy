@@ -1,0 +1,33 @@
+{
+  "name": "Karsa Catur — Pelatih Stockfish & AI Akademi",
+  "short_name": "Karsa Catur",
+  "description": "Aplikasi belajar catur interaktif offline-first dengan Stockfish 19 NNUE WebAssembly, Pelatih AI Gemini, Review Partai, Scouting Chess.com, Akademi 33 Modul, dan Motion Chess Edit Studio.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "lang": "id",
+  "orientation": "any",
+  "categories": ["games", "education", "sports"],
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

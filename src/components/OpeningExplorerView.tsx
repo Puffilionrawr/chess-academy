@@ -724,60 +724,122 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const totalPosGames = (explorerData?.white ?? 0) + (explorerData?.draws ?? 0) + (explorerData?.black ?? 0);
 
   return (
-    <div className="space-y-5">
-      {/* Header Banner */}
-      <div className="ui-surface border rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent">
-            <Compass className="w-4 h-4" />
-            Papan Analisis Mandiri & Opening Explorer
+    <div className="space-y-3">
+      {/* Compact Header + Starter Strip so Board & Move List fit above the fold on 1280x800 */}
+      <div className="ui-surface border rounded-2xl p-3.5 sm:p-4 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
+                <Compass className="w-3.5 h-3.5" />
+                Opening Explorer &amp; Analisis Mandiri
+              </span>
+              <span className="hidden sm:inline text-slate-600">·</span>
+              <span className="text-xs text-slate-400 truncate">
+                Mainkan kedua pihak, cek database Master Lichess &amp; {ecoStats.totalLines.toLocaleString('id-ID')} jalur ECO.
+              </span>
+            </div>
           </div>
-          <h2 className="text-xl sm:text-2xl font-bold text-white mt-1">
-            Mainkan Kedua Pihak, Pantau Eval Bar & Akurasi Putih vs Hitam
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1 leading-relaxed">
-            Gerakkan bidak Putih maupun Hitam sendiri di papan, atau pilih jalur dari database Master Lichess. Stockfish
-            menilai setiap langkah secara otomatis beserta skor akurasi untuk kedua pihak.
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
-          <button
-            type="button"
-            onClick={() => setAutoAnalyze((v) => !v)}
-            className={`px-3 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors ${
-              autoAnalyze ? 'btn-accent border-transparent' : 'ui-surface-deep border-slate-700 text-slate-300'
-            }`}
-          >
-            <Cpu className="w-3.5 h-3.5" />
-            Auto-Eval: {autoAnalyze ? 'Aktif' : 'Mati'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFenInputOpen((o) => !o)}
-            className="px-3 py-2 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Muat FEN
-          </button>
-
-          {onOpenCustomBoard && (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onOpenCustomBoard}
-              className="px-3 py-2 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-accent-light inline-flex items-center gap-1.5"
+              onClick={() => setAutoAnalyze((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors ${
+                autoAnalyze ? 'btn-accent border-transparent' : 'ui-surface-deep border-slate-700 text-slate-300'
+              }`}
             >
-              <Wrench className="w-3.5 h-3.5" />
-              Susun Papan
+              <Cpu className="w-3.5 h-3.5" />
+              Auto-Eval: {autoAnalyze ? 'Aktif' : 'Mati'}
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => setFenInputOpen((o) => !o)}
+              className="px-2.5 py-1.5 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Muat FEN
+            </button>
+
+            {onOpenCustomBoard && (
+              <button
+                type="button"
+                onClick={onOpenCustomBoard}
+                className="px-2.5 py-1.5 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-accent-light inline-flex items-center gap-1.5"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Susun Papan
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Inline ECO Search + Popular Starters Row */}
+        <div className="flex flex-col md:flex-row gap-2 items-stretch md:items-center">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={catalogQuery}
+              onChange={(e) => {
+                setCatalogQuery(e.target.value);
+                if (e.target.value.trim()) setCatalogExpanded(true);
+              }}
+              placeholder={`Cari ${ecoStats.totalLines.toLocaleString('id-ID')} jalur ECO (mis. Najdorf, Budapest, C62, e4 c5)...`}
+              className="w-full rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none pl-8 pr-8 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+            />
+            {catalogQuery && (
+              <button
+                type="button"
+                onClick={() => setCatalogQuery('')}
+                aria-label="Hapus pencarian ECO"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCatalogExpanded((prev) => !prev)}
+            className="px-2.5 py-1.5 rounded-xl ui-surface-deep border border-slate-700 hover:border-accent text-xs font-semibold text-slate-200 inline-flex items-center justify-center gap-1 shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-accent" />
+            {catalogExpanded ? (
+              <>
+                Tutup Katalog
+                <ChevronUp className="w-3.5 h-3.5" />
+              </>
+            ) : (
+              <>
+                Katalog ECO
+                <ChevronDown className="w-3.5 h-3.5" />
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Compact Quick Starter Chips */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <span className="text-[11px] font-semibold text-slate-400 shrink-0">Cepat:</span>
+          {POPULAR_STARTERS.map((starter) => (
+            <button
+              key={starter.label}
+              type="button"
+              onClick={() => loadStarterLine(starter.moves)}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold ui-surface-deep border border-slate-800 hover:border-accent text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              {starter.label}
+            </button>
+          ))}
         </div>
       </div>
 
       {/* Optional FEN Import Form */}
       {fenInputOpen && (
-        <form onSubmit={handleLoadCustomFen} className="ui-surface border rounded-2xl p-4 space-y-2">
+        <form onSubmit={handleLoadCustomFen} className="ui-surface border rounded-2xl p-3.5 space-y-2">
           <label className="block text-xs font-semibold text-slate-300">
             Tempel FEN posisi yang ingin dianalisis:
           </label>
@@ -790,7 +852,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                 setFenError(null);
               }}
               placeholder="Contoh: r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6"
-              className="flex-1 min-w-[260px] rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none px-3 py-2 text-xs font-mono text-slate-100"
+              className="flex-1 min-w-[240px] rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none px-3 py-2 text-xs font-mono text-slate-100"
             />
             <button type="submit" className="px-4 py-2 rounded-xl btn-accent text-xs font-semibold">
               Terapkan FEN
@@ -800,106 +862,42 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         </form>
       )}
 
-      {/* Quick Starter Chips */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-400">Jalur Populer:</span>
-        {POPULAR_STARTERS.map((starter) => (
-          <button
-            key={starter.label}
-            type="button"
-            onClick={() => loadStarterLine(starter.moves)}
-            className="px-3 py-1.5 rounded-xl text-xs font-semibold ui-surface border border-slate-800 hover:border-accent text-slate-200 hover:text-white transition-colors"
-          >
-            {starter.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Searchable 3,911-Line ECO Opening Catalog */}
-      <div className="ui-surface border rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-accent shrink-0" />
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+      {/* Expandable 3,911-Line ECO Opening Catalog Panel */}
+      {catalogExpanded && (
+        <div className="ui-surface border rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-200">
               Katalog Buku Teori ECO ({ecoStats.totalLines.toLocaleString('id-ID')} Jalur •{' '}
               {ecoStats.uniquePositions.toLocaleString('id-ID')} Posisi)
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setCatalogExpanded((prev) => !prev)}
-            className="px-2.5 py-1 rounded-lg ui-surface-deep border border-slate-700 hover:border-accent text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1"
-          >
-            {catalogExpanded ? (
-              <>
-                <ChevronUp className="w-3.5 h-3.5" />
-                Ringkas Katalog
-              </>
-            ) : (
-              <>
-                <ChevronDown className="w-3.5 h-3.5" />
-                Jelajahi Katalog
-              </>
-            )}
-          </button>
-        </div>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={catalogQuery}
-              onChange={(e) => {
-                setCatalogQuery(e.target.value);
-                if (e.target.value.trim()) setCatalogExpanded(true);
-              }}
-              placeholder="Cari pembukaan, gambit, kode ECO (mis. Budapest, Bowdler, Najdorf, C62), atau langkah (e4 c5 Bc4)..."
-              className="w-full rounded-xl ui-surface-deep border border-slate-700 focus:border-accent focus:outline-none pl-9 pr-8 py-2 text-xs text-slate-100 placeholder:text-slate-500"
-            />
-            {catalogQuery && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'Semua (A-E)' },
+                { id: 'A', label: 'A · Sayap & Inggris' },
+                { id: 'B', label: 'B · Semi-Terbuka' },
+                { id: 'C', label: 'C · 1.e4 e5 & Prancis' },
+                { id: 'D', label: 'D · 1.d4 d5 & Slavia' },
+                { id: 'E', label: 'E · India & Catalan' },
+              ] as { id: EcoVolumeFilter; label: string }[]
+            ).map((vol) => (
               <button
+                key={vol.id}
                 type="button"
-                onClick={() => setCatalogQuery('')}
-                aria-label="Hapus pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                onClick={() => setCatalogVolume(vol.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                  catalogVolume === vol.id
+                    ? 'btn-accent border-transparent'
+                    : 'ui-surface-deep border-slate-800 text-slate-300 hover:border-accent'
+                }`}
               >
-                <X className="w-3.5 h-3.5" />
+                {vol.label}
               </button>
-            )}
+            ))}
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'all', label: 'Semua (A-E)' },
-              { id: 'A', label: 'A · Sayap & Inggris' },
-              { id: 'B', label: 'B · Semi-Terbuka' },
-              { id: 'C', label: 'C · 1.e4 e5 & Prancis' },
-              { id: 'D', label: 'D · 1.d4 d5 & Slavia' },
-              { id: 'E', label: 'E · India & Catalan' },
-            ] as { id: EcoVolumeFilter; label: string }[]
-          ).map((vol) => (
-            <button
-              key={vol.id}
-              type="button"
-              onClick={() => {
-                setCatalogVolume(vol.id);
-                if (vol.id !== 'all') setCatalogExpanded(true);
-              }}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
-                catalogVolume === vol.id
-                  ? 'btn-accent border-transparent'
-                  : 'ui-surface-deep border-slate-800 text-slate-300 hover:border-accent'
-              }`}
-            >
-              {vol.label}
-            </button>
-          ))}
-        </div>
-
-        {catalogExpanded && (
           <div className="space-y-2 pt-1">
             <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span>
@@ -955,11 +953,12 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               </div>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Dual-Side Accuracy Summary Strip (#5) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {/* Dual-Side Accuracy Summary Strip (compact inline only once moves exist) */}
+      {moves.length > 0 && (
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div className="ui-surface border rounded-2xl p-3.5 flex items-center justify-between gap-3">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
@@ -1000,6 +999,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

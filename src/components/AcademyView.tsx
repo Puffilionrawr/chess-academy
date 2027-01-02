@@ -18,6 +18,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { ACADEMY_LESSONS } from '../data/curriculum';
+import { playChessSfx } from '../services/chessSfx';
 import type { AcademyLesson, BoardArrow, LessonCategory, PieceColor, PieceType } from '../types/chess';
 import { computeMaterialSummary } from '../utils/material';
 import type { AcademyProgress } from '../utils/storage';
@@ -220,6 +221,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     if (!legal) return false;
 
     if (playedUci !== expectedUci && !isAcceptedAlt) {
+      playChessSfx('drillWrong');
       setDrillStatus('wrong');
       setDrillFeedback(
         `Langkah ${legal.san} belum optimal untuk tujuan latihan ini. Evaluasi ulang ancaman dan prinsip materinya, atau klik Petunjuk.`
@@ -236,6 +238,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
 
     const isCompleted = drillPly + 1 >= activeDrill.solutionUci.length || (isAcceptedAlt && playedUci !== expectedUci);
     if (isCompleted) {
+      playChessSfx('drillCorrect');
       setDrillStatus('solved');
       setDrillFeedback(activeDrill.successExplanation);
       setDrillPly(activeDrill.solutionUci.length);
@@ -248,6 +251,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     }
 
     // Play opponent's automatic response after a short beat (cancelled cleanly on reset/switch/unmount)
+    playChessSfx(legal.captured ? 'capture' : 'move');
     setDrillStatus('playing');
     setDrillFeedback(`Bagus (${legal.san})! Lanjutkan perhitunganmu setelah balasan lawan...`);
     const nextOppPly = drillPly + 1;
@@ -676,13 +680,42 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
 
                 {/* Active Drill Prompt Card */}
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-                  <div>
-                    <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                      Tantangan Praktik
-                    </span>
-                    <h3 className="text-lg font-bold text-white mt-1">{activeDrill.title}</h3>
-                    <p className="text-sm text-slate-300 mt-2 leading-relaxed">{activeDrill.prompt}</p>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                        Tantangan Praktik
+                      </span>
+                      <h3 className="text-lg font-bold text-white mt-1">{activeDrill.title}</h3>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={resetCurrentDrill}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Ulangi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowHint(true)}
+                        disabled={drillStatus === 'solved'}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
+                      >
+                        <Lightbulb className="w-3.5 h-3.5" />
+                        Petunjuk
+                      </button>
+                      <button
+                        type="button"
+                        onClick={revealDrillSolution}
+                        disabled={drillStatus === 'solved'}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium disabled:opacity-40"
+                      >
+                        Lihat Solusi
+                      </button>
+                    </div>
                   </div>
+                  <p className="text-sm text-slate-300 leading-relaxed">{activeDrill.prompt}</p>
 
                   {showHint && (
                     <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-sm text-amber-200">
@@ -781,11 +814,11 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
               className="h-full transition-all duration-500"
             />
           </div>
-          <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2 font-mono">
+          <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500 mt-2 font-mono">
             <span>
               {progress.solvedDrillIds.length}/{totalDrillsCount} latihan selesai
             </span>
-            <span>
+            <span className="shrink-0">
               {progress.completedLessonIds.length}/{ACADEMY_LESSONS.length} modul
             </span>
           </div>

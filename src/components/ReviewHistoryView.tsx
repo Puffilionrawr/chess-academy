@@ -161,6 +161,11 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
                         {dateLabel}
                       </span>
                       <span>Pembukaan: {game.openingName}</span>
+                      {game.timeControlLabel && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-[10px] font-mono text-slate-300">
+                          {game.timeControlLabel}
+                        </span>
+                      )}
                       <span>{game.totalMoves} langkah</span>
                       <span>{game.resultReason}</span>
                     </div>

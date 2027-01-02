@@ -22,7 +22,27 @@ interface ParsedInfoLine {
   pvUci: string[];
 }
 
-const SF19_FULL_WASM_CDN = 'https://unpkg.com/stockfish@19.0.2/bin/stockfish-19-single.wasm';
+export interface StockfishDownloadProgress {
+  variant: EngineVariant;
+  status: 'idle' | 'downloading' | 'cached' | 'initializing' | 'ready' | 'error';
+  percent: number | null;
+  loadedBytes: number;
+  totalBytes: number | null;
+  mirrorLabel: string | null;
+  message: string;
+}
+
+const SF19_FULL_WASM_CACHE_NAME = 'karsa-stockfish-cdn-wasm-v1';
+const SF19_FULL_WASM_MIRRORS: Array<{ label: string; url: string }> = [
+  {
+    label: 'unpkg.com',
+    url: 'https://unpkg.com/stockfish@19.0.2/bin/stockfish-19-single.wasm',
+  },
+  {
+    label: 'jsDelivr CDN',
+    url: 'https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/stockfish-19-single.wasm',
+  },
+];
 
 function isWasmSupported(): boolean {
   try {
@@ -35,11 +55,12 @@ function isWasmSupported(): boolean {
   }
 }
 
-function getWorkerScriptUrl(variant: EngineVariant): string {
+function getWorkerScriptUrl(variant: EngineVariant, customWasmUrl?: string): string {
   const wasmOk = isWasmSupported();
   if (variant === 'sf19-full' && wasmOk) {
     const baseWorker = new URL('stockfish/stockfish-19-single.js', document.baseURI).toString();
-    return `${baseWorker}#${encodeURIComponent(SF19_FULL_WASM_CDN)}`;
+    const targetWasm = customWasmUrl ?? SF19_FULL_WASM_MIRRORS[0].url;
+    return `${baseWorker}#${encodeURIComponent(targetWasm)}`;
   }
   if (variant === 'sf19-nnue' && wasmOk) {
     return new URL('stockfish/stockfish-19-lite-single.js', document.baseURI).toString();
@@ -94,6 +115,203 @@ class StockfishWorkerClient {
   private generation = 0;
   private variant: EngineVariant = 'sf19-nnue';
   private engineIdName: string = 'Stockfish';
+  private fullWasmBlobUrl: string | null = null;
+  private progressListeners = new Set<(p: StockfishDownloadProgress) => void>();
+  private lastProgress: StockfishDownloadProgress = {
+    variant: 'sf19-nnue',
+    status: 'idle',
+    percent: null,
+    loadedBytes: 0,
+    totalBytes: null,
+    mirrorLabel: null,
+    message: '',
+  };
+
+  public subscribeDownloadProgress(listener: (p: StockfishDownloadProgress) => void): () => void {
+    this.progressListeners.add(listener);
+    listener(this.lastProgress);
+    return () => {
+      this.progressListeners.delete(listener);
+    };
+  }
+
+  public getDownloadProgress(): StockfishDownloadProgress {
+    return this.lastProgress;
+  }
+
+  private emitProgress(next: StockfishDownloadProgress): void {
+    this.lastProgress = next;
+    for (const listener of this.progressListeners) {
+      try {
+        listener(next);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  private async resolveFullWasmBlobUrl(myGen: number): Promise<string> {
+    if (this.fullWasmBlobUrl) {
+      this.emitProgress({
+        variant: 'sf19-full',
+        status: 'cached',
+        percent: 100,
+        loadedBytes: 0,
+        totalBytes: null,
+        mirrorLabel: 'Cache Lokal',
+        message: 'Stockfish 19 Full siap dari cache memori.',
+      });
+      return this.fullWasmBlobUrl;
+    }
+
+    // 1. Try Cache Storage API first for instant offline boot
+    if (typeof caches !== 'undefined') {
+      try {
+        const cache = await caches.open(SF19_FULL_WASM_CACHE_NAME);
+        for (const mirror of SF19_FULL_WASM_MIRRORS) {
+          const cached = await cache.match(mirror.url);
+          if (cached && cached.ok) {
+            this.emitProgress({
+              variant: 'sf19-full',
+              status: 'cached',
+              percent: 100,
+              loadedBytes: 0,
+              totalBytes: null,
+              mirrorLabel: `Cache (${mirror.label})`,
+              message: 'Memuat Stockfish 19 Full dari cache browser...',
+            });
+            const blob = await cached.blob();
+            if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
+            const blobUrl = URL.createObjectURL(blob);
+            this.fullWasmBlobUrl = blobUrl;
+            return blobUrl;
+          }
+        }
+      } catch {
+        // Continue to network mirrors if Cache Storage is unavailable
+      }
+    }
+
+    // 2. Stream download across ordered CDN mirrors with live percentage progress
+    let lastError: unknown = null;
+    for (let mIdx = 0; mIdx < SF19_FULL_WASM_MIRRORS.length; mIdx++) {
+      const mirror = SF19_FULL_WASM_MIRRORS[mIdx];
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
+
+      try {
+        this.emitProgress({
+          variant: 'sf19-full',
+          status: 'downloading',
+          percent: 0,
+          loadedBytes: 0,
+          totalBytes: null,
+          mirrorLabel: mirror.label,
+          message:
+            mIdx === 0
+              ? `Mengunduh Stockfish 19 Full NNUE dari ${mirror.label}...`
+              : `Mirror utama gagal, beralih ke ${mirror.label}...`,
+        });
+
+        const res = await fetch(mirror.url, { mode: 'cors' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} dari ${mirror.label}`);
+        }
+
+        const headerLen = Number(res.headers.get('content-length') || '0');
+        const totalBytes = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 99 * 1024 * 1024;
+        const chunks: Uint8Array[] = [];
+        let loadedBytes = 0;
+        let lastEmitAt = 0;
+
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          while (true) {
+            if (myGen !== this.generation) {
+              try {
+                await reader.cancel();
+              } catch {
+                // ignore
+              }
+              throw new Error('WORKER_TERMINATED');
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              loadedBytes += value.byteLength;
+              const now = Date.now();
+              if (now - lastEmitAt >= 150 || loadedBytes >= totalBytes) {
+                lastEmitAt = now;
+                const pct = Math.min(99, Math.round((loadedBytes / totalBytes) * 100));
+                const mbDone = (loadedBytes / (1024 * 1024)).toFixed(1);
+                const mbTotal = (totalBytes / (1024 * 1024)).toFixed(0);
+                this.emitProgress({
+                  variant: 'sf19-full',
+                  status: 'downloading',
+                  percent: pct,
+                  loadedBytes,
+                  totalBytes,
+                  mirrorLabel: mirror.label,
+                  message: `Mengunduh Stockfish 19 Full (${mbDone} / ${mbTotal} MB · ${pct}%) via ${mirror.label}`,
+                });
+              }
+            }
+          }
+        } else {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          chunks.push(buf);
+          loadedBytes = buf.byteLength;
+        }
+
+        if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
+
+        const blob = new Blob(chunks as BlobPart[], { type: 'application/wasm' });
+
+        // Persist in Cache Storage for offline future runs
+        if (typeof caches !== 'undefined') {
+          try {
+            const cache = await caches.open(SF19_FULL_WASM_CACHE_NAME);
+            await cache.put(
+              mirror.url,
+              new Response(blob, {
+                status: 200,
+                headers: { 'Content-Type': 'application/wasm' },
+              })
+            );
+          } catch {
+            // Non-fatal if cache quota rejects 99 MB entry
+          }
+        }
+
+        const blobUrl = URL.createObjectURL(blob);
+        this.fullWasmBlobUrl = blobUrl;
+        this.emitProgress({
+          variant: 'sf19-full',
+          status: 'initializing',
+          percent: 100,
+          loadedBytes,
+          totalBytes: loadedBytes,
+          mirrorLabel: mirror.label,
+          message: 'Menginisialisasi Stockfish 19 Full NNUE...',
+        });
+        return blobUrl;
+      } catch (err) {
+        if (myGen !== this.generation) throw err;
+        lastError = err;
+      }
+    }
+
+    this.emitProgress({
+      variant: 'sf19-full',
+      status: 'error',
+      percent: null,
+      loadedBytes: 0,
+      totalBytes: null,
+      mirrorLabel: null,
+      message: 'Gagal mengunduh Stockfish 19 Full dari semua CDN. Turun otomatis ke Lite NNUE.',
+    });
+    throw lastError instanceof Error ? lastError : new Error('Gagal mengunduh Stockfish 19 Full.');
+  }
 
   public getEngineName(): string {
     return this.engineIdName;
@@ -182,7 +400,22 @@ class StockfishWorkerClient {
     this.activeListener = null;
   }
 
-  private bootWorker(variant: EngineVariant, myGen: number): Promise<void> {
+  private async bootWorker(variant: EngineVariant, myGen: number): Promise<void> {
+    let customWasmUrl: string | undefined;
+    if (variant === 'sf19-full' && isWasmSupported()) {
+      customWasmUrl = await this.resolveFullWasmBlobUrl(myGen);
+    } else {
+      this.emitProgress({
+        variant,
+        status: 'initializing',
+        percent: null,
+        loadedBytes: 0,
+        totalBytes: null,
+        mirrorLabel: 'Lokal Offline',
+        message: `Memuat ${variant === 'sf19-nnue' ? 'Stockfish 19 Lite NNUE' : 'Stockfish 10 Cepat'}...`,
+      });
+    }
+
     return new Promise<void>((resolve, reject) => {
       if (myGen !== this.generation) {
         reject(new Error('WORKER_TERMINATED'));
@@ -190,13 +423,12 @@ class StockfishWorkerClient {
       }
 
       try {
-        const scriptUrl = getWorkerScriptUrl(variant);
+        const scriptUrl = getWorkerScriptUrl(variant, customWasmUrl);
         const worker = new Worker(scriptUrl);
         this.worker = worker;
 
         let settled = false;
-        // Larger timeout for 99 MB Full NNUE initial CDN download
-        const timeoutMs = variant === 'sf19-full' ? 75000 : 20000;
+        const timeoutMs = variant === 'sf19-full' ? 45000 : 20000;
         this.clearBootTimer();
         this.bootTimer = window.setTimeout(() => {
           this.bootTimer = null;
@@ -227,6 +459,15 @@ class StockfishWorkerClient {
             if (sawUciOk && line === 'readyok' && !settled) {
               settled = true;
               this.clearBootTimer();
+              this.emitProgress({
+                variant,
+                status: 'ready',
+                percent: 100,
+                loadedBytes: this.lastProgress.loadedBytes,
+                totalBytes: this.lastProgress.totalBytes,
+                mirrorLabel: this.lastProgress.mirrorLabel,
+                message: `${this.engineIdName} siap.`,
+              });
               worker.onmessage = (ev: MessageEvent) => {
                 if (myGen !== this.generation) return;
                 const payload = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
@@ -534,6 +775,14 @@ class StockfishService {
 
   public hasBooted(): boolean {
     return this.analyzer.hasActiveWorker();
+  }
+
+  public subscribeDownloadProgress(listener: (p: StockfishDownloadProgress) => void): () => void {
+    return this.analyzer.subscribeDownloadProgress(listener);
+  }
+
+  public getDownloadProgress(): StockfishDownloadProgress {
+    return this.analyzer.getDownloadProgress();
   }
 
   public async ensureReady(variant: EngineVariant = 'sf19-nnue'): Promise<{

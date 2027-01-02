@@ -76,6 +76,8 @@ interface ScoutingViewProps {
   geminiModel: GeminiModelId;
   engineReady: boolean;
   activeEngineLabel: string;
+  initialUsername?: string | null;
+  onUsernameChange?: (username: string | null) => void;
   onOpenSettings: () => void;
   onStartVsCloning?: (profile: PlayerCloningProfile, playerColor: PieceColor) => void;
   onCreateMotionEdit?: (source: MotionEditSource) => void;
@@ -479,13 +481,16 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   geminiModel,
   engineReady,
   activeEngineLabel,
+  initialUsername,
+  onUsernameChange,
   onOpenSettings,
   onStartVsCloning,
   onCreateMotionEdit,
 }) => {
   const [scoutingMode, setScoutingMode] = useState<'single' | 'tournament'>('single');
   const [openedFromTournament, setOpenedFromTournament] = useState(false);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => initialUsername ?? '');
+  const lastRouteUsernameRef = useRef<string | null>(null);
   const [recentUsers, setRecentUsers] = useState<string[]>(() => loadRecentScoutedUsernames());
   const [cloningColorChoice, setCloningColorChoice] = useState<'w' | 'b' | 'random'>('w');
 
@@ -639,6 +644,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
 
         setReport(fetched);
         setRecentUsers(loadRecentScoutedUsernames());
+        lastRouteUsernameRef.current = fetched.profile.displayUsername.toLowerCase();
+        onUsernameChange?.(fetched.profile.displayUsername);
 
         // Select default trend mode based on most played mode in last 30 days
         const availableTrendModes = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[]).filter(
@@ -958,6 +965,10 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       setQuery(dossierReport.profile.displayUsername || dossierReport.profile.username);
       setReport(dossierReport);
       setOpenedFromTournament(true);
+      lastRouteUsernameRef.current = (
+        dossierReport.profile.displayUsername || dossierReport.profile.username
+      ).toLowerCase();
+      onUsernameChange?.(dossierReport.profile.displayUsername || dossierReport.profile.username);
 
       const availableModes = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[]).filter(
         (tc) => Boolean(dossierReport.last30Days.trendsByTimeClass[tc])
@@ -984,6 +995,15 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     },
     [geminiApiKey, runGeminiAnalysis]
   );
+
+  useEffect(() => {
+    const clean = initialUsername?.trim() || null;
+    if (!clean) return;
+    if (lastRouteUsernameRef.current === clean.toLowerCase()) return;
+    lastRouteUsernameRef.current = clean.toLowerCase();
+    setScoutingMode('single');
+    void handleScout(clean);
+  }, [initialUsername, handleScout]);
 
   const accountStatus = useMemo(
     () => (report ? classifyChessComAccountStatus(report.profile.status) : null),

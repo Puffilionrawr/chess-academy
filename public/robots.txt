@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /scouting/
+Disallow: /#/scouting/
+
+Sitemap: https://puffilionrawr.github.io/chess-academy/sitemap.xml

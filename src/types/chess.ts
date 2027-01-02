@@ -134,6 +134,23 @@ export type GeminiModelId = 'gemini-helium' | 'gemini-3.5-flash-lite' | 'gemini-
 
 export type EngineVariant = 'sf19-full' | 'sf19-nnue' | 'sf10-fast';
 
+export type TimeControlId =
+  | 'none'
+  | 'bullet_1_0'
+  | 'blitz_3_2'
+  | 'blitz_5_0'
+  | 'rapid_10_0'
+  | 'rapid_15_10';
+
+export interface TimeControlPreset {
+  id: TimeControlId;
+  label: string;
+  shortLabel: string;
+  category: 'unlimited' | 'bullet' | 'blitz' | 'rapid';
+  initialMs: number;
+  incrementMs: number;
+}
+
 export interface PremoveAction {
   from: string;
   to: string;
@@ -178,6 +195,14 @@ export interface AppSettings {
   engineVariant: EngineVariant;
   /** Optional custom Chess.com PubAPI proxy base URL (e.g. https://proxy.domain.com/pub) */
   chessComApiProxyUrl?: string;
+  /** Web Audio chess sound effects toggle */
+  soundEnabled?: boolean;
+  /** Master SFX volume (0..1) */
+  soundVolume?: number;
+  /** Whether the first-visit onboarding card/modal has been dismissed */
+  onboardingDismissed?: boolean;
+  /** Default selected time control in Play mode */
+  timeControlId?: TimeControlId;
 }
 
 export interface SavedGameSummary {
@@ -185,6 +210,8 @@ export interface SavedGameSummary {
   dateIso: string;
   /** Optional custom starting FEN when the game started from Custom Board / Explorer FEN */
   startFen?: string;
+  /** Optional time control label (e.g. "Blitz 3+2") */
+  timeControlLabel?: string;
   playerColor: PieceColor;
   difficultyName: string;
   difficultyElo: number;

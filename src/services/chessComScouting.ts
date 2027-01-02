@@ -21,6 +21,10 @@ import type {
 } from '../types/scouting';
 
 import { loadSettings } from '../utils/storage';
+import {
+  idbGetAllScoutingEntries,
+  idbPutScoutingEntry,
+} from '../utils/indexedDbStorage';
 import { computeFairPlayScreening } from './fairPlayScreening';
 import { extractPlayerCloningProfile } from './playerCloningBot';
 
@@ -74,13 +78,39 @@ export function getChessComApiBaseUrl(): string {
   } catch {
     // Node/tsx unit test environments without localStorage fall through cleanly
   }
-  const envBase =
+  const envMap =
     typeof import.meta !== 'undefined'
       ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-          ?.VITE_CHESS_COM_API_BASE
       : undefined;
+  const envBase = envMap?.VITE_CHESS_API_PROXY_URL ?? envMap?.VITE_CHESS_COM_API_BASE;
   const fromEnv = normalizeChessComApiBaseUrl(envBase);
   return fromEnv ?? DEFAULT_CHESS_COM_API_BASE;
+}
+
+/**
+ * Formats clear Indonesian error messages for Chess.com PubAPI HTTP status codes
+ * so users never see cryptic raw strings like "HTTP 502" or "HTTP 403".
+ */
+export function formatChessComHttpErrorMessage(statusCode: number, username?: string): string {
+  const userLabel = username ? ` untuk "${username}"` : '';
+  if (statusCode === 403) {
+    return `Akses ditolak oleh API Chess.com (HTTP 403)${userLabel}. Jaringan atau browser sedang dibatasi — coba tunggu sejenak, ganti jaringan, atau pasang Proxy API Chess.com opsional di Pengaturan.`;
+  }
+  if (statusCode === 404) {
+    return username
+      ? `Username Chess.com "${username}" tidak ditemukan (HTTP 404). Pastikan ejaan username atau tautan profil sudah benar.`
+      : 'Data akun Chess.com tidak ditemukan (HTTP 404). Pastikan ejaan username sudah benar.';
+  }
+  if (statusCode === 410) {
+    return `Akun Chess.com${userLabel} sudah ditutup atau dihapus permanen oleh Chess.com (HTTP 410).`;
+  }
+  if (statusCode === 429) {
+    return 'Permintaan sementara dibatasi oleh Chess.com (HTTP 429 · Rate Limit). Tunggu beberapa detik lalu coba lagi.';
+  }
+  if (statusCode >= 500 && statusCode <= 599) {
+    return `Server API Chess.com sedang mengalami gangguan sementara (HTTP ${statusCode}). Coba muat ulang beberapa saat lagi.`;
+  }
+  return `Permintaan ke API Chess.com gagal (HTTP ${statusCode}). Periksa koneksi internetmu lalu coba lagi.`;
 }
 
 export function rewriteChessComApiUrl(rawUrl: string, apiBase = getChessComApiBaseUrl()): string {
@@ -148,6 +178,38 @@ export function hasFreshScoutingCache(rawUsername: string): boolean {
   const memHit = memoryCache.get(key);
   if (memHit && memHit.expiresAt > Date.now()) return true;
   return readPersistentCache(key) !== null;
+}
+
+/**
+ * Hydrates active 15-minute scouting caches from IndexedDB (and migrates legacy localStorage cache once)
+ * so cached dossiers survive page refreshes without bloating the 5 MB localStorage budget.
+ */
+export async function hydrateScoutingCacheFromIndexedDb(): Promise<void> {
+  const now = Date.now();
+  try {
+    const idbEntries = await idbGetAllScoutingEntries();
+    for (const entry of idbEntries) {
+      if (entry && entry.username && entry.expiresAt > now && entry.report) {
+        setMemoryCacheEntry(entry.username, { ...(entry.report as ScoutingReport), fromCache: true }, entry.expiresAt);
+      }
+    }
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(CACHE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as StoredCachePayload;
+        const fresh = (parsed.entries ?? []).filter((e) => e.expiresAt > now);
+        for (const e of fresh) {
+          setMemoryCacheEntry(e.username, { ...e.report, fromCache: true }, e.expiresAt);
+          await idbPutScoutingEntry({ username: e.username, expiresAt: e.expiresAt, report: e.report });
+        }
+        if (typeof indexedDB !== 'undefined') {
+          localStorage.removeItem(CACHE_STORAGE_KEY);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
 }
 
 function safeHttpsUrl(raw: string | null | undefined, fallback: string): string {
@@ -1449,7 +1511,7 @@ async function fetchJsonWithTimeout<T>(
         throw new Error('CHESS_COM_429');
       }
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new ScoutingHttpError(res.status, formatChessComHttpErrorMessage(res.status));
       }
       return (await res.json()) as T;
     } catch (err) {
@@ -1458,6 +1520,9 @@ async function fetchJsonWithTimeout<T>(
       }
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw new Error('Permintaan ke API Chess.com melewati batas waktu (timeout). Periksa koneksi internet lalu coba lagi.');
+      }
+      if (err instanceof TypeError) {
+        throw new Error('Tidak dapat terhubung ke API Chess.com. Periksa koneksi internet atau jaringan/CORS browser kamu.');
       }
       throw err;
     } finally {
@@ -1528,6 +1593,17 @@ function writePersistentCache(username: string, report: ScoutingReport): void {
         truncatedChessComAccCount,
       },
     };
+
+    // Prefer IndexedDB when available (avoids 5 MB localStorage quota limits)
+    if (typeof indexedDB !== 'undefined') {
+      void idbPutScoutingEntry({
+        username,
+        expiresAt: now + CACHE_TTL_MS,
+        report: compactReport,
+      });
+      return;
+    }
+
     const filtered = (parsed.entries ?? []).filter(
       (e) => e.username !== username && e.expiresAt > now
     );
@@ -2039,30 +2115,24 @@ export async function fetchChessComScoutingReport(
 
     return report;
   } catch (err) {
+    if (err instanceof ScoutingHttpError) {
+      throw new ScoutingHttpError(
+        err.statusCode,
+        formatChessComHttpErrorMessage(err.statusCode, username)
+      );
+    }
     if (err instanceof Error) {
       if (err.message === 'CHESS_COM_403') {
-        throw new ScoutingHttpError(
-          403,
-          `Akses ditolak oleh API Chess.com (HTTP 403) untuk "${username}". Jika berulang, atur Proxy API Chess.com di Pengaturan.`
-        );
+        throw new ScoutingHttpError(403, formatChessComHttpErrorMessage(403, username));
       }
       if (err.message === 'CHESS_COM_404') {
-        throw new ScoutingHttpError(
-          404,
-          `Akun Chess.com "${username}" tidak ditemukan. Pastikan ejaan username atau tautan profil sudah benar.`
-        );
+        throw new ScoutingHttpError(404, formatChessComHttpErrorMessage(404, username));
       }
       if (err.message === 'CHESS_COM_410') {
-        throw new ScoutingHttpError(
-          410,
-          `Akun Chess.com "${username}" sudah ditutup atau dihapus permanen oleh Chess.com (HTTP 410).`
-        );
+        throw new ScoutingHttpError(410, formatChessComHttpErrorMessage(410, username));
       }
       if (err.message === 'CHESS_COM_429') {
-        throw new ScoutingHttpError(
-          429,
-          'API Chess.com sedang membatasi permintaan sementara (HTTP 429). Tunggu beberapa detik lalu coba lagi.'
-        );
+        throw new ScoutingHttpError(429, formatChessComHttpErrorMessage(429, username));
       }
       throw err;
     }

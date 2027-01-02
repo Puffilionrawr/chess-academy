@@ -62,10 +62,18 @@ import {
   parsePgnToMotionSource,
 } from '../utils/motionTimeline';
 
+export interface PersistedMotionStudioState {
+  source: MotionEditSource;
+  config: MotionEditConfig;
+  playheadSec: number;
+}
+
 interface MotionEditStudioViewProps {
   initialSource: MotionEditSource | null;
   engineReady: boolean;
   onClearInitialSource?: () => void;
+  persistedState?: PersistedMotionStudioState | null;
+  onPersistState?: (state: PersistedMotionStudioState) => void;
 }
 
 type InspectorTab = 'style' | 'clip' | 'audio' | 'export';
@@ -93,16 +101,21 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
   initialSource,
   engineReady,
   onClearInitialSource,
+  persistedState,
+  onPersistState,
 }) => {
   const [source, setSource] = useState<MotionEditSource>(() =>
-    initialSource ?? buildShowcaseSource('opera-game')
+    initialSource ?? persistedState?.source ?? buildShowcaseSource('opera-game')
   );
-  const [config, setConfig] = useState<MotionEditConfig>(() =>
-    createDefaultMotionConfig(
-      initialSource ?? buildShowcaseSource('opera-game'),
-      'monochrome-flash'
-    )
-  );
+  const [config, setConfig] = useState<MotionEditConfig>(() => {
+    if (initialSource) {
+      return createDefaultMotionConfig(initialSource, persistedState?.config.preset ?? 'monochrome-flash');
+    }
+    if (persistedState?.config) {
+      return persistedState.config;
+    }
+    return createDefaultMotionConfig(buildShowcaseSource('opera-game'), 'monochrome-flash');
+  });
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('style');
 
   // Sync incoming handoff from Review / Post-Game into Studio
@@ -128,7 +141,9 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playheadSec, setPlayheadSec] = useState(0);
+  const [playheadSec, setPlayheadSec] = useState(() =>
+    initialSource ? 0 : persistedState?.playheadSec ?? 0
+  );
   const [muted, setMuted] = useState(false);
   const [isWebGLActive, setIsWebGLActive] = useState(true);
   const [currentPhaseLabel, setCurrentPhaseLabel] = useState<string>('Intro');
@@ -161,18 +176,39 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<MotionChessRenderer | null>(null);
   const audioPlayerRef = useRef<MotionPreviewAudioPlayer | null>(null);
-  const playheadRef = useRef<number>(0);
+  const playheadRef = useRef<number>(initialSource ? 0 : persistedState?.playheadSec ?? 0);
   const rafRef = useRef<number>(0);
   const lastFrameWallMsRef = useRef<number>(0);
   const sourceRef = useRef(source);
   const planRef = useRef(plan);
   const configRef = useRef(config);
+  const onPersistStateRef = useRef(onPersistState);
+
+  useEffect(() => {
+    onPersistStateRef.current = onPersistState;
+  }, [onPersistState]);
 
   useEffect(() => {
     sourceRef.current = source;
     planRef.current = plan;
     configRef.current = config;
+    onPersistStateRef.current?.({
+      source,
+      config,
+      playheadSec: playheadRef.current,
+    });
   }, [source, plan, config]);
+
+  // Persist final playhead cleanly when leaving the Studio tab (frees WebGL without losing work)
+  useEffect(() => {
+    return () => {
+      onPersistStateRef.current?.({
+        source: sourceRef.current,
+        config: configRef.current,
+        playheadSec: playheadRef.current,
+      });
+    };
+  }, []);
 
   useEffect(() => {
     playheadRef.current = playheadSec;
@@ -713,15 +749,15 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
               </div>
             </div>
 
-            {/* Playback Controls Bar */}
-            <div className="flex items-center justify-between gap-2 pt-1">
+            {/* Playback Controls Bar + Always-Visible Aspect Ratio Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleTogglePlay}
                   disabled={isExporting}
                   data-motion-play-btn="true"
-                  className="px-4 py-2 rounded-xl btn-accent text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-45"
+                  className="px-4 py-2 rounded-xl btn-accent text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-45 min-h-[40px]"
                 >
                   {isPlaying ? (
                     <>
@@ -739,18 +775,43 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                   type="button"
                   onClick={() => handleSeek(0)}
                   title="Kembali ke awal"
-                  className="p-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-slate-300"
+                  aria-label="Kembali ke awal"
+                  className="p-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-slate-300 min-h-[40px] min-w-[40px] inline-flex items-center justify-center"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Quick Aspect Ratio Selector right next to Preview */}
+                <div
+                  role="group"
+                  aria-label="Rasio Video"
+                  className="inline-flex rounded-xl ui-surface-deep border border-slate-700 p-0.5"
+                >
+                  {(['9:16', '1:1', '16:9'] as MotionAspectRatio[]).map((ar) => (
+                    <button
+                      key={ar}
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => setConfig((prev) => ({ ...prev, aspectRatio: ar }))}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold transition-colors disabled:opacity-45 ${
+                        config.aspectRatio === ar
+                          ? 'btn-accent shadow'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {ar}
+                    </button>
+                  ))}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setMuted((m) => !m)}
                   title={muted ? 'Nyalakan suara' : 'Bisukan preview'}
-                  className="px-2.5 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs text-slate-300 inline-flex items-center gap-1.5"
+                  aria-label={muted ? 'Nyalakan suara preview' : 'Bisukan suara preview'}
+                  className="px-2.5 py-2 rounded-xl ui-surface-deep hover:border-accent border border-slate-700 text-xs text-slate-300 inline-flex items-center gap-1.5 min-h-[40px]"
                 >
                   {muted ? (
                     <VolumeX className="w-4 h-4 text-rose-400" />
@@ -893,8 +954,8 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
             </div>
           )}
 
-          {/* Inspector Sub-Navigation */}
-          <div className="grid grid-cols-4 gap-1.5 ui-surface border p-1 rounded-xl">
+          {/* Inspector Sub-Navigation (min 44px touch target on mobile) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 ui-surface border p-1 rounded-xl">
             {(
               [
                 { id: 'style', label: 'Gaya & VFX', icon: Sparkles },
@@ -909,7 +970,7 @@ export const MotionEditStudioView: React.FC<MotionEditStudioViewProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setInspectorTab(tab.id)}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
+                  className={`min-h-[44px] py-2 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
                     inspectorTab === tab.id
                       ? 'btn-accent shadow'
                       : 'text-slate-400 hover:text-slate-100'

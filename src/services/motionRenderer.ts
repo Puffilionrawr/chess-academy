@@ -76,9 +76,9 @@ const PRESET_PALETTES: Record<MotionPresetId, PresetVisualPalette> = {
     particleColorB: 0x38bdf8,
     keyLightColor: 0xf8fafc,
     rimLightColor: 0x38bdf8,
-    bloomStrength: 0.42,
-    bloomThreshold: 1.08,
-    tintStrength: 0.1,
+    bloomStrength: 0.2,
+    bloomThreshold: 1.28,
+    tintStrength: 0.08,
     saturation3d: 0.72,
     shatterTilesOnClimax: false,
   },
@@ -103,9 +103,9 @@ const PRESET_PALETTES: Record<MotionPresetId, PresetVisualPalette> = {
     particleColorB: 0xfde047,
     keyLightColor: 0xffe4bc,
     rimLightColor: 0xf97316,
-    bloomStrength: 0.48,
-    bloomThreshold: 1.05,
-    tintStrength: 0.16,
+    bloomStrength: 0.36,
+    bloomThreshold: 1.16,
+    tintStrength: 0.14,
     saturation3d: 1.15,
     shatterTilesOnClimax: true,
   },
@@ -130,9 +130,9 @@ const PRESET_PALETTES: Record<MotionPresetId, PresetVisualPalette> = {
     particleColorB: 0xc084fc,
     keyLightColor: 0xd8f0ff,
     rimLightColor: 0xa855f7,
-    bloomStrength: 0.5,
-    bloomThreshold: 1.06,
-    tintStrength: 0.16,
+    bloomStrength: 0.38,
+    bloomThreshold: 1.16,
+    tintStrength: 0.14,
     saturation3d: 1.18,
     shatterTilesOnClimax: true,
   },
@@ -157,8 +157,8 @@ const PRESET_PALETTES: Record<MotionPresetId, PresetVisualPalette> = {
     particleColorB: 0xf9a8d4,
     keyLightColor: 0xffd5df,
     rimLightColor: 0xf43f5e,
-    bloomStrength: 0.46,
-    bloomThreshold: 1.06,
+    bloomStrength: 0.36,
+    bloomThreshold: 1.16,
     tintStrength: 0.16,
     saturation3d: 1.12,
     shatterTilesOnClimax: false,
@@ -1817,34 +1817,44 @@ export class MotionChessRenderer {
   ): void {
     const minDim = Math.min(w, h);
     const isVertical = h > w * 1.1;
+    const isLandscape = w > h * 1.15;
+    const hasActiveCallout = Boolean(sample.kineticCallout && config.showTitleCard);
 
-    // 1. Intro Title Slam (fades cleanly out right after beat drop so 3D board owns the frame)
-    if (config.showTitleCard) {
+    // 1. TOP SAFE ZONE: Intro Title Slam (fades out cleanly BEFORE beat drop / callout so zero collision ever occurs)
+    if (config.showTitleCard && !hasActiveCallout) {
       const sinceDrop = sample.timeSec - plan.dropTimeSec;
       const introFade =
-        sinceDrop < -0.05
+        sinceDrop < -0.22
           ? 1.0
-          : sinceDrop < 0.35
-          ? Math.max(0, 1 - (sinceDrop + 0.05) / 0.4)
+          : sinceDrop < 0.04
+          ? Math.max(0, 1 - (sinceDrop + 0.22) / 0.26)
           : 0;
 
       if (introFade > 0.02) {
         const title = (config.customTitle || source.title).trim().toUpperCase();
-        const topY = isVertical ? h * 0.115 : h * 0.08;
-        const titleSize = Math.round(minDim * (isVertical ? 0.046 : 0.038));
-        const subSize = Math.round(minDim * (isVertical ? 0.024 : 0.02));
-        const slideY = (1 - introFade) * -minDim * 0.035;
+        const topY = isVertical ? h * 0.095 : isLandscape ? h * 0.085 : h * 0.08;
+        const titleSize = Math.round(minDim * (isVertical ? 0.044 : 0.036));
+        const subSize = Math.round(minDim * (isVertical ? 0.023 : 0.019));
+        const slideY = (1 - introFade) * -minDim * 0.03;
 
         ctx.save();
         ctx.globalAlpha = introFade;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-        ctx.shadowBlur = minDim * 0.03;
+        // Subtle dark readability scrim in top safe zone
+        const scrimH = titleSize * 2.75;
+        const grad = ctx.createLinearGradient(0, topY - titleSize * 1.2, 0, topY + scrimH);
+        grad.addColorStop(0, 'rgba(2, 6, 23, 0.72)');
+        grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, Math.max(0, topY - titleSize * 1.2), w, scrimH);
+
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+        ctx.shadowBlur = minDim * 0.028;
         ctx.fillStyle = '#ffffff';
         ctx.font = `900 ${titleSize}px Inter, system-ui, sans-serif`;
-        const clippedTitle = title.length > 32 ? `${title.slice(0, 31)}…` : title;
+        const clippedTitle = title.length > 30 ? `${title.slice(0, 29)}…` : title;
         ctx.fillText(clippedTitle, w * 0.5, topY + slideY);
 
         const rawSub =
@@ -1854,16 +1864,17 @@ export class MotionChessRenderer {
             : `${source.whiteName} vs ${source.blackName}`);
         if (rawSub && rawSub.trim().toUpperCase() !== title) {
           ctx.fillStyle = palette.accentHex;
-          ctx.globalAlpha = introFade * 0.88;
+          ctx.globalAlpha = introFade * 0.9;
           ctx.font = `600 ${subSize}px Inter, system-ui, sans-serif`;
-          const clippedSub = rawSub.length > 46 ? `${rawSub.slice(0, 45)}…` : rawSub;
-          ctx.fillText(clippedSub, w * 0.5, topY + slideY + titleSize * 1.0);
+          const clippedSub = rawSub.length > 44 ? `${rawSub.slice(0, 43)}…` : rawSub;
+          ctx.fillText(clippedSub, w * 0.5, topY + slideY + titleSize * 0.98);
         }
         ctx.restore();
       }
     }
 
-    // 2. Kinetic Impact Typography Burst (SACRIFICE / BRILLIANT / CHECKMATE)
+    // 2. LOWER SAFE ZONE: Kinetic Impact Typography Burst (SACRIFICE / BRILLIANT / CHECKMATE)
+    // Placed strictly in dedicated lower safe zone across 9:16, 1:1, and 16:9 so it never overlaps Top Title or board center!
     if (sample.kineticCallout && config.showTitleCard) {
       const kc = sample.kineticCallout;
       const tIn = Math.min(1, kc.ageSec / 0.18);
@@ -1872,7 +1883,7 @@ export class MotionChessRenderer {
           ? Math.max(0, (kc.durationSec - kc.ageSec) / 0.3)
           : 1;
       const alpha = easeOutCubic(tIn) * tOut;
-      const scale = 1.28 - easeOutExpo(tIn) * 0.28;
+      const scale = 1.24 - easeOutExpo(tIn) * 0.24;
 
       const accentColors = {
         cyan: '#38bdf8',
@@ -1881,9 +1892,9 @@ export class MotionChessRenderer {
         white: '#f8fafc',
       };
       const accentColor = accentColors[kc.accent];
-      const wordY = isVertical ? h * 0.135 : h * 0.12;
-      const wordSize = Math.round(minDim * (isVertical ? 0.064 : 0.052));
-      const subSize = Math.round(minDim * (isVertical ? 0.036 : 0.028));
+      const wordY = isVertical ? h * 0.815 : isLandscape ? h * 0.81 : h * 0.825;
+      const wordSize = Math.round(minDim * (isVertical ? 0.056 : 0.048));
+      const subSize = Math.round(minDim * (isVertical ? 0.032 : 0.026));
 
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -1892,30 +1903,37 @@ export class MotionChessRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      // Glowing wide-tracked headline (spaced characters for true cinema title card feel!)
+      // Soft dark pill scrim behind kinetic callout for guaranteed legibility over light/monochrome tiles
       const trackedWord = kc.word.split('').join(' ');
-      ctx.shadowColor = accentColor;
-      ctx.shadowBlur = minDim * 0.04;
-      ctx.fillStyle = '#ffffff';
       ctx.font = `900 ${wordSize}px Inter, system-ui, sans-serif`;
+      const textW = Math.min(w * 0.88, Math.max(ctx.measureText(trackedWord).width + minDim * 0.08, minDim * 0.42));
+      const boxH = wordSize * 2.15;
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.58)';
+      ctx.beginPath();
+      ctx.roundRect(-textW * 0.5, -wordSize * 0.72, textW, boxH, minDim * 0.022);
+      ctx.fill();
+
+      ctx.shadowColor = accentColor;
+      ctx.shadowBlur = minDim * 0.032;
+      ctx.fillStyle = '#ffffff';
       ctx.fillText(trackedWord, 0, 0);
 
       // Crisp monospace SAN notation underneath with dark halo for guaranteed legibility
       ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-      ctx.shadowBlur = minDim * 0.025;
+      ctx.shadowBlur = minDim * 0.02;
       ctx.fillStyle = accentColor;
       ctx.font = `800 ${subSize}px "JetBrains Mono", Inter, monospace`;
-      ctx.fillText(kc.sub, 0, wordSize * 0.85);
+      ctx.fillText(kc.sub, 0, wordSize * 0.82);
       ctx.restore();
     }
 
-    // 3. Minimal subtle bottom watermark
+    // 3. WATERMARK SAFE ZONE: Minimal subtle bottom watermark below lower callout zone
     if (config.showWatermark) {
-      const wmSize = Math.round(minDim * 0.019);
-      const wmY = isVertical ? h * 0.92 : h * 0.95;
+      const wmSize = Math.round(minDim * 0.018);
+      const wmY = isVertical ? h * 0.945 : h * 0.958;
       ctx.save();
       ctx.font = `700 ${wmSize}px Inter, system-ui, sans-serif`;
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.46)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('K A R S A  C A T U R', w * 0.5, wmY);

@@ -605,7 +605,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 {colIdx === 0 && (
                   <span
                     style={{ color: isLight ? palette.lightCoord : palette.darkCoord }}
-                    className="absolute top-0.5 left-1 text-[10px] sm:text-xs font-bold leading-none pointer-events-none opacity-85 z-10"
+                    className="absolute top-[1px] left-[2px] sm:top-0.5 sm:left-1 text-[8px] sm:text-[11px] font-extrabold leading-none pointer-events-none opacity-90 z-10 select-none"
                   >
                     {rank}
                   </span>
@@ -614,7 +614,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 {rowIdx === 7 && (
                   <span
                     style={{ color: isLight ? palette.lightCoord : palette.darkCoord }}
-                    className="absolute bottom-0.5 right-1 text-[10px] sm:text-xs font-bold leading-none pointer-events-none opacity-85 z-10"
+                    className="absolute bottom-[1px] right-[2px] sm:bottom-0.5 sm:right-1 text-[8px] sm:text-[11px] font-extrabold leading-none pointer-events-none opacity-90 z-10 select-none"
                   >
                     {file}
                   </span>
@@ -700,7 +700,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                       e.dataTransfer.setData('text/plain', sq);
                     }}
                     onDragEnd={() => setDragFrom(null)}
-                    className={`w-[88%] h-[88%] z-10 flex items-center justify-center transition-transform duration-100 ${
+                    className={`w-[82%] h-[82%] sm:w-[87%] sm:h-[87%] z-10 flex items-center justify-center transition-transform duration-100 ${
                       isDraggable ? 'hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing touch-none' : ''
                     }`}
                   >
