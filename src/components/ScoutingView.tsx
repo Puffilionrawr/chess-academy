@@ -68,6 +68,7 @@ import type { MotionEditSource } from '../types/motionEdit';
 import type { BoardTheme } from './ChessBoard';
 import { GameReviewView } from './GameReviewView';
 import { RatingTrendChart } from './RatingTrendChart';
+import { TournamentBatchScoutingView } from './TournamentBatchScoutingView';
 
 interface ScoutingViewProps {
   boardTheme: BoardTheme;
@@ -482,6 +483,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   onStartVsCloning,
   onCreateMotionEdit,
 }) => {
+  const [scoutingMode, setScoutingMode] = useState<'single' | 'tournament'>('single');
+  const [openedFromTournament, setOpenedFromTournament] = useState(false);
   const [query, setQuery] = useState('');
   const [recentUsers, setRecentUsers] = useState<string[]>(() => loadRecentScoutedUsernames());
   const [cloningColorChoice, setCloningColorChoice] = useState<'w' | 'b' | 'random'>('w');
@@ -614,6 +617,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       setLoading(true);
       setLoadingStage('Memvalidasi tautan / username Chess.com...');
       setError(null);
+      setOpenedFromTournament(false);
       setAiAnalysis(null);
       setAiLoading(false);
       setAiError(null);
@@ -920,39 +924,174 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     [report]
   );
 
+  const handleOpenTournamentDossier = useCallback(
+    (dossierReport: ScoutingReport) => {
+      sfAbortRef.current?.abort();
+      sfAbortRef.current = null;
+      deepFpAbortRef.current?.abort();
+      deepFpAbortRef.current = null;
+      scoutAbortRef.current?.abort();
+      scoutAbortRef.current = null;
+
+      activeRunIdRef.current += 1;
+      const runId = activeRunIdRef.current;
+
+      setLoading(false);
+      setLoadingStage('');
+      setError(null);
+      setSfScanning(false);
+      setSfProgress(null);
+      setSfScan(null);
+      setSfError(null);
+      setDeepFpScanning(false);
+      setDeepFpProgress(null);
+      setDeepFpScan(null);
+      setDeepFpError(null);
+      setSelectedDeepAuditIdx(0);
+      setAiAnalysis(null);
+      setAiLoading(false);
+      setAiError(null);
+      setAiModelUsed(null);
+      setAvatarFailed(false);
+      setReviewingGame(null);
+
+      setQuery(dossierReport.profile.displayUsername || dossierReport.profile.username);
+      setReport(dossierReport);
+      setOpenedFromTournament(true);
+
+      const availableModes = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[]).filter(
+        (tc) => Boolean(dossierReport.last30Days.trendsByTimeClass[tc])
+      );
+      if (
+        dossierReport.last30Days.primaryTimeClass &&
+        dossierReport.last30Days.trendsByTimeClass[dossierReport.last30Days.primaryTimeClass]
+      ) {
+        setSelectedTrendMode(dossierReport.last30Days.primaryTimeClass);
+      } else if (availableModes.length > 0) {
+        setSelectedTrendMode(availableModes[0]);
+      }
+
+      setGameFilterMode('all');
+      setGameFilterOutcome('all');
+      setGameSearchText('');
+      setVisibleGamesCount(15);
+      setScoutingMode('single');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      if (geminiApiKey.trim()) {
+        void runGeminiAnalysis(dossierReport, runId, null);
+      }
+    },
+    [geminiApiKey, runGeminiAnalysis]
+  );
+
   const accountStatus = useMemo(
     () => (report ? classifyChessComAccountStatus(report.profile.status) : null),
     [report]
   );
 
-  if (report && reviewingGame) {
-    return (
-      <GameReviewView
-        game={reviewingGame}
-        scoutedDisplayUsername={report.profile.displayUsername}
-        boardTheme={boardTheme}
-        engineReady={engineReady}
-        activeEngineLabel={activeEngineLabel}
-        geminiApiKey={geminiApiKey}
-        geminiModel={geminiModel}
-        onBack={() => setReviewingGame(null)}
-        onOpenSettings={onOpenSettings}
-        onReviewCompleted={handleReviewCompleted}
-        onChessComAccuracyFound={handleChessComAccuracyDiscovered}
-        onCreateMotionEdit={onCreateMotionEdit}
-      />
-    );
-  }
+  const isReviewingGame = Boolean(report && reviewingGame);
 
   return (
-    <div className="space-y-5 print-report">
-      {/* Search Hero Panel (Hidden in Print) */}
-      <div className="no-print ui-surface border rounded-2xl p-5 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+    <>
+      {isReviewingGame && report && reviewingGame && (
+        <GameReviewView
+          game={reviewingGame}
+          scoutedDisplayUsername={report.profile.displayUsername}
+          boardTheme={boardTheme}
+          engineReady={engineReady}
+          activeEngineLabel={activeEngineLabel}
+          geminiApiKey={geminiApiKey}
+          geminiModel={geminiModel}
+          onBack={() => setReviewingGame(null)}
+          onOpenSettings={onOpenSettings}
+          onReviewCompleted={handleReviewCompleted}
+          onChessComAccuracyFound={handleChessComAccuracyDiscovered}
+          onCreateMotionEdit={onCreateMotionEdit}
+        />
+      )}
+
+      <div className={isReviewingGame ? 'hidden' : 'space-y-5 print-report'}>
+        {/* Mode Switcher Bar: Single Scouting | Mode Turnamen (Hidden in Print) */}
+        <div className="no-print ui-surface border rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
               <Radar className="w-3.5 h-3.5" />
               Scouting Lawan Chess.com
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Pilih analisis mendalam 1 akun (Single Scouting) atau screening massal daftar peserta (Mode Turnamen).
+            </p>
+          </div>
+          <div
+            role="tablist"
+            aria-label="Mode Scouting"
+            className="inline-flex rounded-xl ui-surface-deep border border-slate-800 p-1 self-start sm:self-auto shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scoutingMode === 'single'}
+              onClick={() => setScoutingMode('single')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                scoutingMode === 'single'
+                  ? 'btn-accent'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Radar className="w-3.5 h-3.5" />
+              Single Scouting
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scoutingMode === 'tournament'}
+              onClick={() => setScoutingMode('tournament')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                scoutingMode === 'tournament'
+                  ? 'btn-accent'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Mode Turnamen
+            </button>
+          </div>
+        </div>
+
+        {/* Tournament Batch Scouting (kept mounted so Buka Dossier preserves batch state) */}
+        <div className={scoutingMode === 'tournament' ? 'no-print space-y-5' : 'hidden'}>
+          <TournamentBatchScoutingView
+            onOpenDossier={handleOpenTournamentDossier}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+
+        {/* Single Scouting Content */}
+        <div className={scoutingMode === 'single' ? 'space-y-5' : 'hidden'}>
+          {openedFromTournament && report && (
+            <div className="no-print rounded-xl bg-accent-soft border border-accent px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-100">
+                Dossier <strong className="font-mono text-white">{report.profile.displayUsername}</strong> dibuka dari <strong>Mode Turnamen</strong> (hasil antrean tetap tersimpan).
+              </span>
+              <button
+                type="button"
+                onClick={() => setScoutingMode('tournament')}
+                className="px-3 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-accent text-accent-light font-bold inline-flex items-center gap-1.5"
+              >
+                <Users className="w-3.5 h-3.5" />
+                Kembali ke Mode Turnamen
+              </button>
+            </div>
+          )}
+
+          {/* Search Hero Panel (Hidden in Print) */}
+          <div className="no-print ui-surface border rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-accent">
+              <Radar className="w-3.5 h-3.5" />
+              Single Scouting · Dossier Mendalam
             </div>
             <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5">
               Identifikasi Profil, Tren 150 Game, Repertoar, Kelemahan &amp; VS Cloning
@@ -2641,6 +2780,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           )}
         </div>
       )}
-    </div>
+        </div>
+      </div>
+    </>
   );
 };

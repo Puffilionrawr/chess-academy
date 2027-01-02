@@ -5,6 +5,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  Globe2,
   Key,
   Loader2,
   RotateCcw,
@@ -13,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, EngineVariant, GeminiModelId, GeminiUsageStats } from '../types/chess';
+import {
+  DEFAULT_CHESS_COM_API_BASE,
+  getChessComApiBaseUrl,
+  normalizeChessComApiBaseUrl,
+} from '../services/chessComScouting';
 import { testGeminiConnection } from '../services/geminiCoach';
 import { USAGE_UPDATED_EVENT, loadGeminiUsage, resetGeminiUsage } from '../utils/storage';
 import { ConfirmModal } from './ConfirmModal';
@@ -81,6 +87,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const testNonceRef = useRef<number>(0);
   const titleId = useId();
   const apiKeyInputId = useId();
+  const chessComProxyInputId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -105,6 +112,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, confirmResetUsageOpen, onClose]);
 
   if (!open) return null;
+
+  const rawProxyInput = (settings.chessComApiProxyUrl ?? '').trim();
+  const normalizedProxy = normalizeChessComApiBaseUrl(rawProxyInput);
+  const proxyInputInvalid = rawProxyInput.length > 0 && normalizedProxy === null;
+  const activeResolvedChessComBase =
+    normalizedProxy ?? (rawProxyInput ? DEFAULT_CHESS_COM_API_BASE : getChessComApiBaseUrl());
 
   const handleTest = async () => {
     const nonce = ++testNonceRef.current;
@@ -420,6 +433,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </label>
               ))}
+            </div>
+          </div>
+
+          <hr className="border-slate-800" />
+
+          {/* Optional Chess.com PubAPI Proxy Fallback (for HTTP 403 / CORS) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe2 className="w-4 h-4 text-accent" />
+                <h3 className="text-sm font-bold text-white">Proxy API Chess.com (Opsional)</h3>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700">
+                {normalizedProxy ? 'Proxy Kustom' : 'PubAPI Langsung'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Secara default Scouting langsung mengakses <code className="text-slate-300">{DEFAULT_CHESS_COM_API_BASE}</code>. Jika Mode Turnamen terkena <code className="text-slate-300">HTTP 403</code> atau blokir CORS, isi URL base backend proxy opsional (misalnya Cloudflare Worker) yang meneruskan path <code className="text-slate-300">/player/...</code>.
+            </p>
+            <div>
+              <label htmlFor={chessComProxyInputId} className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Base URL Proxy Chess.com PubAPI
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id={chessComProxyInputId}
+                  type="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={settings.chessComApiProxyUrl ?? ''}
+                  onChange={(e) =>
+                    onUpdate({ ...settings, chessComApiProxyUrl: e.target.value })
+                  }
+                  placeholder="Kosongkan untuk default, mis. https://chess-proxy.domainkamu.workers.dev/pub"
+                  className={`flex-1 rounded-xl ui-surface-deep border px-3.5 py-2 text-xs sm:text-sm text-slate-100 font-mono focus:outline-none ${
+                    proxyInputInvalid
+                      ? 'border-rose-500/70 focus:border-rose-400'
+                      : 'border-slate-700 focus:border-accent'
+                  }`}
+                />
+                {rawProxyInput && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ ...settings, chessComApiProxyUrl: '' })}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-300 shrink-0"
+                  >
+                    Default
+                  </button>
+                )}
+              </div>
+              {proxyInputInvalid ? (
+                <p className="text-[11px] text-rose-300 mt-1.5">
+                  URL tidak valid. Gunakan protokol <code className="text-rose-200">https://</code> (atau <code className="text-rose-200">http://localhost</code> untuk pengembangan lokal).
+                </p>
+              ) : (
+                <p className="text-[11px] text-slate-500 mt-1.5 font-mono truncate" title={activeResolvedChessComBase}>
+                  Endpoint aktif: <span className="text-slate-300">{activeResolvedChessComBase}</span>
+                </p>
+              )}
             </div>
           </div>
 

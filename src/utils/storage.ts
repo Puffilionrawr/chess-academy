@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showBestMoveArrow: true,
   boardTheme: 'emerald',
   engineVariant: 'sf19-nnue',
+  chessComApiProxyUrl: '',
 };
 
 export interface AcademyProgress {

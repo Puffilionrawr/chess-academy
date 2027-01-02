@@ -1,15 +1,25 @@
 import {
+  DEFAULT_CHESS_COM_API_BASE,
   buildScoutingMarkdown,
   buildScoutingReport,
   classifyChessComAccountStatus,
   countFullMovesFromPgn,
   formatAccountAge,
+  normalizeChessComApiBaseUrl,
   normalizeChessComOpeningName,
   parseChessComInput,
   reconcileReportAccuracies,
+  rewriteChessComApiUrl,
   selectRelevantArchiveUrls,
   type RawChessComGame,
 } from '../src/services/chessComScouting.ts';
+import {
+  type TournamentBatchAccountRow,
+  buildTournamentResultsCsv,
+  buildTournamentWhatsAppSummary,
+  parseTournamentParticipants,
+  validateChessComUsernameCandidate,
+} from '../src/utils/tournamentBatchParser.ts';
 import {
   buildReviewedMoveRecord,
   computeDualPlayerReviewStats,
@@ -1172,4 +1182,187 @@ assert(
   );
 }
 
-console.log('\nAll scouting & dual-player game review verification checks passed!');
+// 13. Tournament Batch Mode: Smart Auto-Parser, WhatsApp Summary, CSV Formula Protection & Proxy Config
+{
+  const rawWaList = [
+    'DAFTAR PESERTA TURNAMEN CATUR',
+    '========================',
+    '1. Nama : Ridwanchess✅',
+    'No hp : 0812-3456-7890',
+    '2. Nama :Thezack99✅',
+    'No WA : +62 813-9876-5432',
+    '3. Nama :   Hikaru🔥  ',
+    '6285712345678',
+    '4. Nama : Christiano Alexander',
+    '5. Nama : ridwanchess☑️',
+    '6. Nama : ab',
+    '123. Nama :',
+    '124.',
+    '125. -',
+    '7. https://www.chess.com/member/MagnusCarlsen?tab=stats',
+    '8. Nama : Player_One-99 / 081900112233',
+    '9,GothamChess,082112345678',
+    'Username,No HP',
+    '10. @DanielNaroditsky',
+  ].join('\n');
+
+  const parsed = parseTournamentParticipants(rawWaList);
+  const validNames = parsed.valid.map((v) => v.username);
+
+  assert(
+    validNames.length === 7 &&
+      validNames[0] === 'Ridwanchess' &&
+      validNames[1] === 'Thezack99' &&
+      validNames[2] === 'Hikaru' &&
+      validNames[3] === 'MagnusCarlsen' &&
+      validNames[4] === 'Player_One-99' &&
+      validNames[5] === 'GothamChess' &&
+      validNames[6] === 'DanielNaroditsky',
+    `parseTournamentParticipants extracts 7 clean valid usernames from WA/URL/CSV mix (got: ${validNames.join(', ')})`
+  );
+
+  // Case-insensitive duplicate detection ("ridwanchess☑️" duplicates "Ridwanchess✅")
+  assert(
+    parsed.duplicates.length === 1 &&
+      parsed.duplicates[0].normalized === 'ridwanchess' &&
+      parsed.duplicates[0].firstLineNumber === 3,
+    `parseTournamentParticipants detects case-insensitive duplicate ridwanchess (count=${parsed.duplicates.length})`
+  );
+
+  // Invalid format detection (spaces in "Christiano Alexander" + too short "ab")
+  assert(
+    parsed.invalid.length === 2 &&
+      parsed.invalid[0].rawCandidate === 'Christiano Alexander' &&
+      parsed.invalid[0].reason.toLowerCase().includes('spasi') &&
+      parsed.invalid[1].rawCandidate === 'ab',
+    `parseTournamentParticipants flags space-containing & too-short usernames (${parsed.invalid
+      .map((i) => i.rawCandidate)
+      .join(' | ')})`
+  );
+
+  // Privacy guard: phone lines & inline phones stripped, NEVER leaked into valid/invalid/duplicates
+  const allParsedStrings = [
+    ...parsed.valid.map((v) => v.username),
+    ...parsed.duplicates.map((d) => d.username),
+    ...parsed.invalid.map((i) => i.rawCandidate),
+  ].join(' ');
+  assert(
+    parsed.strippedPhoneLinesCount >= 5 &&
+      !allParsedStrings.includes('0812') &&
+      !allParsedStrings.includes('813') &&
+      !allParsedStrings.includes('0819') &&
+      !allParsedStrings.includes('0821') &&
+      !allParsedStrings.includes('62857'),
+    `parseTournamentParticipants strips all phone numbers strictly in RAM (stripped=${parsed.strippedPhoneLinesCount})`
+  );
+
+  // Empty slots skipped cleanly ("123. Nama :", "124.", "125. -")
+  assert(
+    parsed.skippedEmptySlotsCount === 3,
+    `parseTournamentParticipants skips empty registration slots cleanly (skipped=${parsed.skippedEmptySlotsCount})`
+  );
+
+  // Validator edge cases
+  assert(
+    validateChessComUsernameCandidate('Valid_User-123').valid &&
+      !validateChessComUsernameCandidate('Has Space').valid &&
+      !validateChessComUsernameCandidate('a'.repeat(26)).valid &&
+      !validateChessComUsernameCandidate('bad$char').valid,
+    'validateChessComUsernameCandidate enforces ^[a-zA-Z0-9_-]{3,25}$ accurately'
+  );
+
+  // WhatsApp Summary & CSV Formula Injection protection
+  const sampleBatchRows: TournamentBatchAccountRow[] = [
+    {
+      id: '1',
+      username: 'SuspectAlpha',
+      normalized: 'suspectalpha',
+      status: 'done',
+      fromCache: false,
+      anomalyIndex: 74,
+      fairPlayLevel: 'high',
+      fairPlayLevelLabel: 'Anomali Tinggi',
+      isOfficiallyBanned: false,
+      eloRapid: 1820,
+      gamesCount: 42,
+      statusNote: 'Anomali Tinggi',
+    },
+    {
+      id: '2',
+      username: 'CleanPlayer',
+      normalized: 'cleanplayer',
+      status: 'done',
+      fromCache: true,
+      anomalyIndex: 18,
+      fairPlayLevel: 'normal',
+      fairPlayLevelLabel: 'Normal',
+      isOfficiallyBanned: false,
+      eloRapid: 1450,
+      gamesCount: 60,
+      statusNote: 'Normal · Cache',
+    },
+    {
+      id: '3',
+      username: 'GhostUser404',
+      normalized: 'ghostuser404',
+      status: 'not_found_404',
+      fromCache: false,
+      anomalyIndex: null,
+      fairPlayLevel: null,
+      fairPlayLevelLabel: null,
+      isOfficiallyBanned: false,
+      eloRapid: null,
+      gamesCount: 0,
+      statusNote: 'Tidak ditemukan (404)',
+    },
+  ];
+
+  const waText = buildTournamentWhatsAppSummary({
+    rows: sampleBatchRows,
+    invalidItems: [
+      { id: 'inv-1', rawCandidate: '=CMD|"/C calc"!A0', reason: 'Karakter tidak valid', lineNumber: 4 },
+    ],
+    threshold: 50,
+  });
+  assert(
+    waText.includes('1. SuspectAlpha — 74%') &&
+      !waText.includes('CleanPlayer') &&
+      waText.includes('GhostUser404 (Tidak ditemukan (404))') &&
+      waText.includes('Perlu Cek Manual'),
+    'buildTournamentWhatsAppSummary filters >= threshold and lists manual-check items separately'
+  );
+
+  const csvOut = buildTournamentResultsCsv({
+    rows: sampleBatchRows,
+    invalidItems: [
+      { id: 'inv-1', rawCandidate: '=CMD("calc")', reason: 'Karakter tidak valid', lineNumber: 4 },
+    ],
+  });
+  assert(
+    csvOut.startsWith('username,anomaly_index,status,elo_rapid,games_count,note') &&
+      csvOut.includes('SuspectAlpha,74,Anomali Tinggi,1820,42,Anomali Tinggi') &&
+      csvOut.includes(`"'=CMD(""calc"")"`),
+    'buildTournamentResultsCsv generates RFC-4180 CSV with Excel formula-injection neutralization'
+  );
+
+  // Proxy URL validation & rewriting
+  assert(
+    normalizeChessComApiBaseUrl('https://proxy.karsa.workers.dev/pub/') ===
+      'https://proxy.karsa.workers.dev/pub' &&
+      normalizeChessComApiBaseUrl('http://localhost:8787/pub') === 'http://localhost:8787/pub' &&
+      normalizeChessComApiBaseUrl('http://evil.example.com/pub') === null &&
+      normalizeChessComApiBaseUrl('javascript:alert(1)') === null,
+    'normalizeChessComApiBaseUrl permits only https:// and local dev http://localhost'
+  );
+
+  const rewritten = rewriteChessComApiUrl(
+    `${DEFAULT_CHESS_COM_API_BASE}/player/thegreattomo/games/2026/12`,
+    'https://proxy.karsa.workers.dev/pub'
+  );
+  assert(
+    rewritten === 'https://proxy.karsa.workers.dev/pub/player/thegreattomo/games/2026/12',
+    'rewriteChessComApiUrl rewrites monthly archive URLs to optional proxy base cleanly'
+  );
+}
+
+console.log('\nAll scouting, dual-player review & tournament batch verification checks passed!');

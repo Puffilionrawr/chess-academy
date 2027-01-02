@@ -176,6 +176,8 @@ export interface AppSettings {
   showBestMoveArrow: boolean;
   boardTheme: 'emerald' | 'walnut' | 'slate';
   engineVariant: EngineVariant;
+  /** Optional custom Chess.com PubAPI proxy base URL (e.g. https://proxy.domain.com/pub) */
+  chessComApiProxyUrl?: string;
 }
 
 export interface SavedGameSummary {

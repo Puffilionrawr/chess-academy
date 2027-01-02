@@ -20,14 +20,18 @@ import type {
   WeaknessFinding,
 } from '../types/scouting';
 
+import { loadSettings } from '../utils/storage';
 import { computeFairPlayScreening } from './fairPlayScreening';
 import { extractPlayerCloningProfile } from './playerCloningBot';
 
-const CHESS_COM_API_BASE = 'https://api.chess.com/pub';
+export const DEFAULT_CHESS_COM_API_BASE = 'https://api.chess.com/pub';
 const CACHE_STORAGE_KEY = 'karsa_catur_scouting_cache_v2';
 const RECENT_USERS_KEY = 'karsa_catur_scouting_recent_v1';
 const LOCAL_REVIEW_ACCURACY_KEY = 'karsa_catur_local_review_acc_v1';
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+/** In-memory RAM cache holds up to 200 profiles (supports full Tournament Batch Mode without evicting Dossiers) */
+const MAX_MEMORY_CACHED_PROFILES = 200;
+/** Persistent localStorage cache stays compact (5 profiles) to respect browser 5 MB storage quota */
 const MAX_CACHED_PROFILES = 5;
 const MAX_RECENT_USERS = 8;
 const MAX_LOCAL_ACCURACY_ENTRIES = 400;
@@ -36,6 +40,66 @@ export const SCOUTING_STATS_GAME_CAP = 150;
 const MAX_ARCHIVE_FETCHES = 8;
 const MAX_STORED_LOSS_PGNS = 10;
 const MAX_PGN_MEMORY_ENTRIES = 500;
+
+/**
+ * Validates and normalizes an optional Chess.com PubAPI base / proxy URL.
+ * Only permits `https://` URLs or local dev `http://localhost` / `http://127.0.0.1`.
+ */
+export function normalizeChessComApiBaseUrl(rawUrl: string | null | undefined): string | null {
+  const trimmed = (rawUrl ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (!isHttps && !isLocalHttp) return null;
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the active Chess.com PubAPI base URL in priority order:
+ * 1. User-configured Proxy URL in Pengaturan (`settings.chessComApiProxyUrl`)
+ * 2. Build-time environment variable (`VITE_CHESS_COM_API_BASE`)
+ * 3. Official Chess.com PubAPI (`https://api.chess.com/pub`)
+ */
+export function getChessComApiBaseUrl(): string {
+  try {
+    const fromSettings = normalizeChessComApiBaseUrl(loadSettings().chessComApiProxyUrl);
+    if (fromSettings) return fromSettings;
+  } catch {
+    // Node/tsx unit test environments without localStorage fall through cleanly
+  }
+  const envBase =
+    typeof import.meta !== 'undefined'
+      ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+          ?.VITE_CHESS_COM_API_BASE
+      : undefined;
+  const fromEnv = normalizeChessComApiBaseUrl(envBase);
+  return fromEnv ?? DEFAULT_CHESS_COM_API_BASE;
+}
+
+export function rewriteChessComApiUrl(rawUrl: string, apiBase = getChessComApiBaseUrl()): string {
+  if (apiBase === DEFAULT_CHESS_COM_API_BASE) return rawUrl;
+  const normalizedDefault = DEFAULT_CHESS_COM_API_BASE;
+  if (rawUrl.startsWith(`${normalizedDefault}/`)) {
+    return `${apiBase}${rawUrl.slice(normalizedDefault.length)}`;
+  }
+  return rawUrl;
+}
+
+export class ScoutingHttpError extends Error {
+  public readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'ScoutingHttpError';
+    this.statusCode = statusCode;
+  }
+}
 
 const memoryCache = new Map<string, { expiresAt: number; report: ScoutingReport }>();
 /** Bounded in-memory PGN lookup keyed by game URL/id so every recent game is reviewable without unbounded RAM growth */
@@ -67,11 +131,23 @@ function setMemoryCacheEntry(username: string, report: ScoutingReport, expiresAt
   for (const [k, v] of memoryCache.entries()) {
     if (v.expiresAt <= now) memoryCache.delete(k);
   }
-  while (memoryCache.size > MAX_CACHED_PROFILES) {
+  while (memoryCache.size > MAX_MEMORY_CACHED_PROFILES) {
     const oldest = memoryCache.keys().next().value;
     if (oldest === undefined) break;
     memoryCache.delete(oldest);
   }
+}
+
+/**
+ * Returns true if `rawUsername` already has a non-expired 15-minute scouting report
+ * in either RAM cache or localStorage cache (allows zero-delay cache hits in Batch Mode).
+ */
+export function hasFreshScoutingCache(rawUsername: string): boolean {
+  const key = rawUsername.trim().toLowerCase();
+  if (!key) return false;
+  const memHit = memoryCache.get(key);
+  if (memHit && memHit.expiresAt > Date.now()) return true;
+  return readPersistentCache(key) !== null;
 }
 
 function safeHttpsUrl(raw: string | null | undefined, fallback: string): string {
@@ -1312,25 +1388,51 @@ function buildDeterministicBrief(
   } ${weaknessText}`.trim();
 }
 
+async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) throw new Error('SCOUT_ABORTED');
+  await new Promise<void>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(new Error('SCOUT_ABORTED'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function fetchJsonWithTimeout<T>(
   url: string,
   timeoutMs = 10000,
-  callerSignal?: AbortSignal
+  callerSignal?: AbortSignal,
+  retryOptions?: {
+    retry429DelaysMs?: number[];
+    onRateLimitRetry?: (attempt: number, maxAttempts: number, delayMs: number) => void;
+  }
 ): Promise<T> {
   if (callerSignal?.aborted) {
     throw new Error('SCOUT_ABORTED');
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const delays = retryOptions?.retry429DelaysMs ?? [900];
+  const maxAttempts = delays.length + 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const controller = new AbortController();
     const onCallerAbort = () => controller.abort();
     callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
-    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
+      if (res.status === 403) {
+        throw new Error('CHESS_COM_403');
+      }
       if (res.status === 404) {
         throw new Error('CHESS_COM_404');
       }
@@ -1338,9 +1440,10 @@ async function fetchJsonWithTimeout<T>(
         throw new Error('CHESS_COM_410');
       }
       if (res.status === 429) {
-        if (attempt === 0 && !callerSignal?.aborted) {
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 900));
-          if (callerSignal?.aborted) throw new Error('SCOUT_ABORTED');
+        if (attempt < delays.length && !callerSignal?.aborted) {
+          const waitMs = delays[attempt];
+          retryOptions?.onRateLimitRetry?.(attempt + 1, delays.length, waitMs);
+          await abortableSleep(waitMs, callerSignal);
           continue;
         }
         throw new Error('CHESS_COM_429');
@@ -1350,7 +1453,7 @@ async function fetchJsonWithTimeout<T>(
       }
       return (await res.json()) as T;
     } catch (err) {
-      if (callerSignal?.aborted) {
+      if (callerSignal?.aborted || (err instanceof Error && err.message === 'SCOUT_ABORTED')) {
         throw new Error('SCOUT_ABORTED');
       }
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -1358,7 +1461,7 @@ async function fetchJsonWithTimeout<T>(
       }
       throw err;
     } finally {
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       callerSignal?.removeEventListener('abort', onCallerAbort);
     }
   }
@@ -1759,6 +1862,15 @@ export async function fetchChessComScoutingReport(
     forceRefresh?: boolean;
     signal?: AbortSignal;
     onProgress?: (stage: string) => void;
+    /** Skip writing to 5-slot localStorage cache (ideal for 50–150 account Tournament Batch Mode) */
+    skipPersistentCache?: boolean;
+    /** Skip pushing username into "Pencarian Terakhir" history */
+    skipRecentHistory?: boolean;
+    /** Polite pause between monthly archive requests during batch mode */
+    interArchiveDelayMs?: number;
+    /** Custom exponential backoff schedule on HTTP 429 (e.g. [2000, 5000, 10000]) */
+    retry429DelaysMs?: number[];
+    onRateLimitRetry?: (attempt: number, maxAttempts: number, delayMs: number) => void;
   }
 ): Promise<ScoutingReport> {
   const signal = options?.signal;
@@ -1767,6 +1879,11 @@ export async function fetchChessComScoutingReport(
     throw new Error(parsed.error);
   }
   const username = parsed.username;
+  const apiBase = getChessComApiBaseUrl();
+  const retryOpts = {
+    retry429DelaysMs: options?.retry429DelaysMs,
+    onRateLimitRetry: options?.onRateLimitRetry,
+  };
 
   if (!options?.forceRefresh) {
     const localAccMap = loadLocalReviewAccuracies();
@@ -1794,9 +1911,10 @@ export async function fetchChessComScoutingReport(
   try {
     options?.onProgress?.(`Mengambil profil akun "${username}"...`);
     const rawPlayer = await fetchJsonWithTimeout<RawChessComPlayer>(
-      `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}`,
+      `${apiBase}/player/${encodeURIComponent(username)}`,
       10000,
-      signal
+      signal,
+      retryOpts
     );
     const accountStatus = classifyChessComAccountStatus(rawPlayer.status);
 
@@ -1804,9 +1922,10 @@ export async function fetchChessComScoutingReport(
     let rawStats: RawChessComStats = {};
     try {
       rawStats = await fetchJsonWithTimeout<RawChessComStats>(
-        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/stats`,
+        `${apiBase}/player/${encodeURIComponent(username)}/stats`,
         10000,
-        signal
+        signal,
+        retryOpts
       );
     } catch (statsErr) {
       if (
@@ -1824,9 +1943,10 @@ export async function fetchChessComScoutingReport(
     let archivesPayload: { archives?: string[] } = { archives: [] };
     try {
       archivesPayload = await fetchJsonWithTimeout<{ archives?: string[] }>(
-        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/games/archives`,
+        `${apiBase}/player/${encodeURIComponent(username)}/games/archives`,
         10000,
-        signal
+        signal,
+        retryOpts
       );
     } catch (archErr) {
       if (
@@ -1842,8 +1962,6 @@ export async function fetchChessComScoutingReport(
 
     const allArchives = archivesPayload.archives ?? [];
     const recent30DaySet = new Set(selectRelevantArchiveUrls(allArchives));
-    // Walk newest -> oldest across at most MAX_ARCHIVE_FETCHES (8) monthly archives until we cover
-    // both the last 30 days AND collect at least SCOUTING_STATS_GAME_CAP (150) standard games.
     const candidateArchives = allArchives.slice(-MAX_ARCHIVE_FETCHES).reverse();
     const allRawGames: RawChessComGame[] = [];
     let collectedStandardGames = 0;
@@ -1857,14 +1975,19 @@ export async function fetchChessComScoutingReport(
         break;
       }
 
+      if (i > 0 && options?.interArchiveDelayMs && options.interArchiveDelayMs > 0) {
+        await abortableSleep(options.interArchiveDelayMs, signal);
+      }
+
       options?.onProgress?.(
         `Mengambil arsip pertandingan terbaru (${i + 1}/${candidateArchives.length} · ${collectedStandardGames}/${SCOUTING_STATS_GAME_CAP} game)...`
       );
       try {
         const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
-          archiveUrl,
+          rewriteChessComApiUrl(archiveUrl, apiBase),
           15000,
-          signal
+          signal,
+          retryOpts
         );
         if (Array.isArray(monthPayload.games)) {
           for (const item of monthPayload.games) {
@@ -1891,7 +2014,7 @@ export async function fetchChessComScoutingReport(
 
     if (signal?.aborted) throw new Error('SCOUT_ABORTED');
 
-    options?.onProgress?.('Menghitung statistik 150 game terakhir, repertoar, dan profil VS Cloning...');
+    options?.onProgress?.('Menghitung statistik 150 game terakhir, repertoar, dan Indeks Anomali...');
     const rawReport = buildScoutingReport({
       username,
       rawPlayer,
@@ -1906,25 +2029,38 @@ export async function fetchChessComScoutingReport(
 
     if (!signal?.aborted) {
       setMemoryCacheEntry(username, report);
-      writePersistentCache(username, report);
-      saveRecentScoutedUsername(report.profile.displayUsername);
+      if (!options?.skipPersistentCache) {
+        writePersistentCache(username, report);
+      }
+      if (!options?.skipRecentHistory) {
+        saveRecentScoutedUsername(report.profile.displayUsername);
+      }
     }
 
     return report;
   } catch (err) {
     if (err instanceof Error) {
+      if (err.message === 'CHESS_COM_403') {
+        throw new ScoutingHttpError(
+          403,
+          `Akses ditolak oleh API Chess.com (HTTP 403) untuk "${username}". Jika berulang, atur Proxy API Chess.com di Pengaturan.`
+        );
+      }
       if (err.message === 'CHESS_COM_404') {
-        throw new Error(
+        throw new ScoutingHttpError(
+          404,
           `Akun Chess.com "${username}" tidak ditemukan. Pastikan ejaan username atau tautan profil sudah benar.`
         );
       }
       if (err.message === 'CHESS_COM_410') {
-        throw new Error(
+        throw new ScoutingHttpError(
+          410,
           `Akun Chess.com "${username}" sudah ditutup atau dihapus permanen oleh Chess.com (HTTP 410).`
         );
       }
       if (err.message === 'CHESS_COM_429') {
-        throw new Error(
+        throw new ScoutingHttpError(
+          429,
           'API Chess.com sedang membatasi permintaan sementara (HTTP 429). Tunggu beberapa detik lalu coba lagi.'
         );
       }
@@ -2130,13 +2266,16 @@ export async function ensureScoutedGamePgn(
   if (existing) return existing;
 
   let archiveUrl = game.archiveUrl;
+  const apiBase = getChessComApiBaseUrl();
   if (!archiveUrl) {
     const dt = new Date(game.endTimeUnix * 1000);
     const yyyy = dt.getUTCFullYear();
     const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-    archiveUrl = `${CHESS_COM_API_BASE}/player/${encodeURIComponent(
+    archiveUrl = `${apiBase}/player/${encodeURIComponent(
       username.toLowerCase()
     )}/games/${yyyy}/${mm}`;
+  } else {
+    archiveUrl = rewriteChessComApiUrl(archiveUrl, apiBase);
   }
 
   const payload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(archiveUrl, 15000);
