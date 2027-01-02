@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   AlertTriangle,
@@ -27,7 +27,7 @@ import { MaterialStrip } from './MaterialStrip';
 interface AcademyViewProps {
   progress: AcademyProgress;
   boardTheme: BoardTheme;
-  onMarkDrillSolved: (drillId: string, lessonId: string) => void;
+  onMarkDrillSolved: (drillId: string, lessonId: string, lessonDrillIds?: string[]) => void;
   onMarkLessonCompleted: (lessonId: string) => void;
   onOpenExplorer?: () => void;
 }
@@ -95,6 +95,25 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
   const [drillStatus, setDrillStatus] = useState<'playing' | 'wrong' | 'solved'>('playing');
   const [drillFeedback, setDrillFeedback] = useState('');
   const [showHint, setShowHint] = useState(false);
+  const oppReplyTimerRef = useRef<number | null>(null);
+  const drillGenRef = useRef<number>(0);
+
+  const clearOppReplyTimer = useCallback(() => {
+    drillGenRef.current += 1;
+    if (oppReplyTimerRef.current !== null) {
+      window.clearTimeout(oppReplyTimerRef.current);
+      oppReplyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (oppReplyTimerRef.current !== null) {
+        window.clearTimeout(oppReplyTimerRef.current);
+        oppReplyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const activeLesson = useMemo(
     () => ACADEMY_LESSONS.find((l) => l.id === activeLessonId) ?? null,
@@ -105,6 +124,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
 
   // Reset drill state whenever lesson or drill index changes
   useEffect(() => {
+    clearOppReplyTimer();
     if (!activeDrill) return;
     setDrillFen(activeDrill.fen);
     setDrillPly(0);
@@ -113,7 +133,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
     setDrillStatus('playing');
     setDrillFeedback('');
     setShowHint(false);
-  }, [activeDrill]);
+  }, [activeDrill, clearOppReplyTimer]);
 
   // Auto-play demo steps
   useEffect(() => {
@@ -219,28 +239,40 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       setDrillStatus('solved');
       setDrillFeedback(activeDrill.successExplanation);
       setDrillPly(activeDrill.solutionUci.length);
-      onMarkDrillSolved(activeDrill.id, activeLesson.id);
+      onMarkDrillSolved(
+        activeDrill.id,
+        activeLesson.id,
+        activeLesson.drills.map((d) => d.id)
+      );
       return true;
     }
 
-    // Play opponent's automatic response after a short beat
+    // Play opponent's automatic response after a short beat (cancelled cleanly on reset/switch/unmount)
     setDrillStatus('playing');
     setDrillFeedback(`Bagus (${legal.san})! Lanjutkan perhitunganmu setelah balasan lawan...`);
     const nextOppPly = drillPly + 1;
     setDrillPly(nextOppPly);
 
-    window.setTimeout(() => {
-      const oppUci = activeDrill.solutionUci[nextOppPly];
-      if (!oppUci) return;
+    clearOppReplyTimer();
+    const myGen = drillGenRef.current;
+    const expectedOppUci = activeDrill.solutionUci[nextOppPly];
+    oppReplyTimerRef.current = window.setTimeout(() => {
+      oppReplyTimerRef.current = null;
+      if (drillGenRef.current !== myGen || !expectedOppUci) return;
       const oppChess = new Chess(nextFenAfterPlayer);
-      const oppMove = oppChess.move({
-        from: oppUci.slice(0, 2),
-        to: oppUci.slice(2, 4),
-        promotion: oppUci[4],
-      });
+      let oppMove;
+      try {
+        oppMove = oppChess.move({
+          from: expectedOppUci.slice(0, 2),
+          to: expectedOppUci.slice(2, 4),
+          promotion: expectedOppUci[4],
+        });
+      } catch {
+        oppMove = null;
+      }
       if (oppMove) {
         setDrillFen(oppChess.fen());
-        setDrillPlayedUcis((prev) => [...prev, oppUci]);
+        setDrillPlayedUcis((prev) => [...prev, expectedOppUci]);
         setDrillLastMove({ from: oppMove.from, to: oppMove.to });
         setDrillPly(nextOppPly + 1);
       }
@@ -250,6 +282,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
   };
 
   const resetCurrentDrill = () => {
+    clearOppReplyTimer();
     if (!activeDrill) return;
     setDrillFen(activeDrill.fen);
     setDrillPly(0);
@@ -269,6 +302,7 @@ export const AcademyView: React.FC<AcademyViewProps> = ({
       if (m) sanSeq.push(m.san);
     }
     setShowHint(true);
+    setDrillStatus((prev) => (prev === 'wrong' ? 'playing' : prev));
     setDrillFeedback(`Urutan solusi: ${sanSeq.join(' -> ')}. Coba eksekusi langsung di papan agar melekat di ingatan!`);
   };
 

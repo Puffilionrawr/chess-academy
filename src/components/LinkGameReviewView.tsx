@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -86,10 +86,26 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
     displayUsername: string;
     source: 'link' | 'pgn';
   } | null>(null);
+  const linkAbortRef = useRef<AbortController | null>(null);
+  const recentReviewsRef = useRef<SavedLinkReviewItem[]>(recentReviews);
+
+  useEffect(() => {
+    recentReviewsRef.current = recentReviews;
+  }, [recentReviews]);
+
+  useEffect(() => {
+    return () => {
+      linkAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleSubmitLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
+    linkAbortRef.current?.abort();
+    const controller = new AbortController();
+    linkAbortRef.current = controller;
+
     setError(null);
     setNeedsUsernameHint(false);
     setDetectedPgnInLink(false);
@@ -101,8 +117,14 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
         rawUrl: gameUrl,
         usernameOverride: playerUsername,
         yearMonth,
-        onProgress: (stage) => setLoadingStage(stage),
+        signal: controller.signal,
+        onProgress: (stage) => {
+          if (linkAbortRef.current === controller) {
+            setLoadingStage(stage);
+          }
+        },
       });
+      if (linkAbortRef.current !== controller || controller.signal.aborted) return;
 
       if (!res.ok) {
         setError(res.error);
@@ -124,9 +146,19 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
         displayUsername: res.displayUsername,
         source: 'link',
       });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'LINK_ABORTED') return;
+      if (linkAbortRef.current === controller) {
+        setError(
+          err instanceof Error ? err.message : 'Gagal mengambil data pertandingan dari Chess.com.'
+        );
+      }
     } finally {
-      setLoading(false);
-      setLoadingStage('');
+      if (linkAbortRef.current === controller) {
+        linkAbortRef.current = null;
+        setLoading(false);
+        setLoadingStage('');
+      }
     }
   };
 
@@ -193,8 +225,8 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
         return { updated: false, keptChessCom: true };
       }
 
-      const key = reviewedGame.url || reviewedGame.id;
-      if (key.startsWith('http')) {
+      const key = reviewedGame.url || '';
+      if (/^https?:\/\//i.test(key)) {
         saveLocalReviewAccuracy({ ...entry, gameKey: key });
       }
 
@@ -211,18 +243,16 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
       };
 
       setActiveReview((prev) => (prev ? { ...prev, game: updatedGame } : prev));
-      setRecentReviews((prev) => {
-        const next = prev.map((it) =>
-          it.id === updatedGame.id || it.game.url === updatedGame.url
-            ? { ...it, game: updatedGame }
-            : it
+      const matched = recentReviewsRef.current.find(
+        (it) => it.id === updatedGame.id || (Boolean(updatedGame.url) && it.game.url === updatedGame.url)
+      );
+      if (matched) {
+        setRecentReviews(saveRecentLinkReview({ ...matched, game: updatedGame }));
+      } else {
+        setRecentReviews((prev) =>
+          prev.map((it) => (it.id === updatedGame.id ? { ...it, game: updatedGame } : it))
         );
-        const matched = next.find((it) => it.id === updatedGame.id);
-        if (matched) {
-          return saveRecentLinkReview(matched);
-        }
-        return next;
-      });
+      }
 
       return { updated: true, keptChessCom: false };
     },
@@ -239,8 +269,14 @@ export const LinkGameReviewView: React.FC<LinkGameReviewViewProps> = ({
         accuracySource: 'chesscom',
         accuracyEngineLabel: undefined,
       };
-      pruneLocalReviewAccuracies([targetGame.url, targetGame.id]);
+      pruneLocalReviewAccuracies([targetGame.url, targetGame.id].filter(Boolean));
       setActiveReview((prev) => (prev ? { ...prev, game: upgraded } : prev));
+      const matched = recentReviewsRef.current.find(
+        (it) => it.id === upgraded.id || (Boolean(upgraded.url) && it.game.url === upgraded.url)
+      );
+      if (matched) {
+        setRecentReviews(saveRecentLinkReview({ ...matched, game: upgraded }));
+      }
     },
     []
   );

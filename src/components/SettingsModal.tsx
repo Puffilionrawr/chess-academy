@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -78,6 +78,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [usage, setUsage] = useState<GeminiUsageStats>(() => loadGeminiUsage());
   const [confirmResetUsageOpen, setConfirmResetUsageOpen] = useState(false);
+  const testNonceRef = useRef<number>(0);
+  const titleId = useId();
+  const apiKeyInputId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -87,32 +90,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const custom = ev as CustomEvent<GeminiUsageStats>;
       setUsage(custom.detail ?? loadGeminiUsage());
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !confirmResetUsageOpen) {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener(USAGE_UPDATED_EVENT, onUpdated);
-    return () => window.removeEventListener(USAGE_UPDATED_EVENT, onUpdated);
-  }, [open]);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener(USAGE_UPDATED_EVENT, onUpdated);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, confirmResetUsageOpen, onClose]);
 
   if (!open) return null;
 
   const handleTest = async () => {
+    const nonce = ++testNonceRef.current;
     setTesting(true);
     setTestResult(null);
     const res = await testGeminiConnection(settings.geminiApiKey, settings.geminiModel);
+    if (testNonceRef.current !== nonce) return;
     setTestResult(res);
     setUsage(loadGeminiUsage());
     setTesting(false);
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !confirmResetUsageOpen) onClose();
+      }}
+    >
       <div className="ui-surface-solid border rounded-2xl shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 sticky top-0 ui-surface-solid z-10">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-accent" />
-            <h2 className="text-lg font-bold text-white">Pengaturan Pelatih AI, Engine & Tema</h2>
+            <h2 id={titleId} className="text-lg font-bold text-white">
+              Pengaturan Pelatih AI, Engine & Tema
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Tutup pengaturan"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
             <X className="w-5 h-5" />
@@ -133,13 +159,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Gemini API Key</label>
+              <label htmlFor={apiKeyInputId} className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Gemini API Key
+              </label>
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <input
+                    id={apiKeyInputId}
                     type={showKey ? 'text' : 'password'}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={settings.geminiApiKey}
                     onChange={(e) => {
+                      testNonceRef.current += 1;
+                      setTesting(false);
                       setTestResult(null);
                       onUpdate({ ...settings, geminiApiKey: e.target.value });
                     }}
@@ -149,6 +184,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowKey((s) => !s)}
+                    aria-label={showKey ? 'Sembunyikan API key' : 'Tampilkan API key'}
+                    aria-pressed={showKey}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
                     title={showKey ? 'Sembunyikan key' : 'Tampilkan key'}
                   >
@@ -163,6 +200,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Uji Key'}
                 </button>
+                {settings.geminiApiKey.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      testNonceRef.current += 1;
+                      setTesting(false);
+                      setTestResult(null);
+                      onUpdate({ ...settings, geminiApiKey: '' });
+                    }}
+                    className="px-2.5 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-600/25 border border-slate-700 text-slate-300 hover:text-rose-200 text-xs font-semibold shrink-0"
+                    title="Hapus API key dari penyimpanan lokal"
+                  >
+                    Hapus
+                  </button>
+                )}
               </div>
               <p className="text-[11px] text-slate-500 mt-1.5">
                 API key hanya disimpan secara lokal di <code className="text-slate-400">localStorage</code> browser
@@ -188,7 +240,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Model Gemini</label>
+              <p className="block text-xs font-semibold text-slate-300 mb-1.5">Model Gemini</p>
               <div className="space-y-2">
                 {MODEL_OPTIONS.map((opt) => (
                   <label
@@ -203,7 +255,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="radio"
                       name="geminiModel"
                       checked={settings.geminiModel === opt.id}
-                      onChange={() => onUpdate({ ...settings, geminiModel: opt.id })}
+                      onChange={() => {
+                        testNonceRef.current += 1;
+                        setTesting(false);
+                        setTestResult(null);
+                        onUpdate({ ...settings, geminiModel: opt.id });
+                      }}
                       className="mt-1"
                     />
                     <div>
@@ -373,9 +430,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h3 className="text-sm font-bold text-white">Tema Papan & Tampilan</h3>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              <p className="block text-xs font-semibold text-slate-300 mb-1.5">
                 Tema Papan & Palet Warna UI
-              </label>
+              </p>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -407,6 +464,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <button
               type="button"
+              role="switch"
+              aria-checked={settings.showBestMoveArrow}
               onClick={() => onUpdate({ ...settings, showBestMoveArrow: !settings.showBestMoveArrow })}
               className="w-full flex items-center justify-between p-3 rounded-xl ui-surface-deep border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200"
             >

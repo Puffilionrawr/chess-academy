@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   AlertCircle,
@@ -108,14 +108,15 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const [fenError, setFenError] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
-  // Full 3,911-line ECO Catalog search
+  // Full 3,911-line ECO Catalog search (deferred & skipped while collapsed)
   const [catalogExpanded, setCatalogExpanded] = useState(false);
   const [catalogQuery, setCatalogQuery] = useState('');
+  const deferredCatalogQuery = useDeferredValue(catalogQuery);
   const [catalogVolume, setCatalogVolume] = useState<EcoVolumeFilter>('all');
   const ecoStats = useMemo(() => getOpeningBookStats(), []);
   const catalogResults = useMemo(
-    () => searchEcoOpenings(catalogQuery, catalogVolume, 36),
-    [catalogQuery, catalogVolume]
+    () => (catalogExpanded ? searchEcoOpenings(deferredCatalogQuery, catalogVolume, 36) : []),
+    [catalogExpanded, deferredCatalogQuery, catalogVolume]
   );
 
   // Explorer API state
@@ -130,12 +131,21 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const [evalLoading, setEvalLoading] = useState(false);
 
   const sessionNonceRef = useRef<number>(1);
+  const evalNonceRef = useRef<number>(1);
+  const inFlightMoveFenRef = useRef<string | null>(null);
   const evalCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
   const movesRef = useRef<MoveRecord[]>([]);
 
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
+
+  // Clear cached evaluations whenever Stockfish switches variants
+  useEffect(() => {
+    if (!engineReady) {
+      evalCacheRef.current.clear();
+    }
+  }, [engineReady]);
 
   const currentFen = viewPly === 0 ? rootFen : moves[viewPly - 1]?.fenAfter ?? rootFen;
   const sanHistoryToView = useMemo(() => moves.slice(0, viewPly).map((m) => m.san), [moves, viewPly]);
@@ -171,10 +181,12 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
     const blackLosses: number[] = [];
 
     for (const m of moves) {
+      if (m.provisional) continue;
       const effLoss = effectiveMoveAccuracyLoss({
         winProbLoss: m.winProbLoss,
         allowedMate: m.facts.allowedMate,
         missedMate: m.facts.missedMate,
+        isExactBest: m.bestMoveUci !== null && m.uci === m.bestMoveUci,
       });
       if (m.color === 'w') {
         whiteCounts[m.classification] = (whiteCounts[m.classification] ?? 0) + 1;
@@ -196,13 +208,15 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   }, [moves]);
 
   const analyzeFen = useCallback(
-    async (fen: string, nonce: number) => {
+    async (fen: string) => {
       if (!engineReady) return null;
       const cached = evalCacheRef.current.get(fen);
       if (cached) {
         setEngineEval(cached);
+        setEvalLoading(false);
         return cached;
       }
+      const myEvalNonce = ++evalNonceRef.current;
       setEvalLoading(true);
       try {
         const res = await stockfishService.analyzePosition(fen, {
@@ -210,14 +224,14 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
           multiPv: 3,
           moveTimeMs: 600,
         });
-        if (sessionNonceRef.current !== nonce) return null;
+        if (evalNonceRef.current !== myEvalNonce) return null;
         evalCacheRef.current.set(fen, res);
         setEngineEval(res);
         return res;
       } catch {
         return null;
       } finally {
-        if (sessionNonceRef.current === nonce) {
+        if (evalNonceRef.current === myEvalNonce) {
           setEvalLoading(false);
         }
       }
@@ -225,7 +239,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
     [engineReady]
   );
 
-  // Auto-evaluate current position when engine becomes ready or root changes
+  // Debounced auto-evaluate current position (skips duplicate work when move IIFE is already evaluating currentFen)
   useEffect(() => {
     if (!engineReady || !autoAnalyze) return;
     const cached = evalCacheRef.current.get(currentFen);
@@ -233,25 +247,40 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
       setEngineEval(cached);
       return;
     }
-    void analyzeFen(currentFen, sessionNonceRef.current);
+    if (inFlightMoveFenRef.current === currentFen) return;
+
+    const timer = window.setTimeout(() => {
+      if (inFlightMoveFenRef.current === currentFen) return;
+      void analyzeFen(currentFen);
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [engineReady, autoAnalyze, currentFen, analyzeFen]);
 
-  // Fetch Lichess Opening Explorer data for viewed FEN
+  // Debounced & cancellable Lichess Opening Explorer fetch for viewed FEN
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setExplorerLoading(true);
     setWarning(null);
     setHoveredMove(null);
 
-    fetchOpeningExplorer(currentFen, sanHistoryToView, database).then(({ data, warning: warn }) => {
-      if (!active) return;
-      setExplorerData(data);
-      setWarning(warn ?? null);
-      setExplorerLoading(false);
-    });
+    const timer = window.setTimeout(() => {
+      fetchOpeningExplorer(currentFen, sanHistoryToView, database, {
+        signal: controller.signal,
+      })
+        .then(({ data, warning: warn }) => {
+          if (controller.signal.aborted) return;
+          setExplorerData(data);
+          setWarning(warn ?? null);
+          setExplorerLoading(false);
+        })
+        .catch(() => {
+          // Aborted cleanly on rapid stepping/scrubbing
+        });
+    }, 140);
 
     return () => {
-      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [currentFen, sanHistoryToView, database]);
 
@@ -259,18 +288,36 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
   const playMoveFromBoard = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
       const baseMoves = movesRef.current.slice(0, viewPly);
+      const isBranching = viewPly < movesRef.current.length;
       const fenBefore = viewPly === 0 ? rootFen : baseMoves[baseMoves.length - 1]?.fenAfter ?? rootFen;
 
-      const chess = new Chess(fenBefore);
+      let chess: Chess;
+      try {
+        chess = new Chess(fenBefore);
+      } catch {
+        return false;
+      }
       const wasInCheckBefore = chess.isCheck();
       const legalMoveCount = chess.moves().length;
-      const res = chess.move({ from, to, promotion });
+      const fenParts = fenBefore.trim().split(/\s+/);
+      const parsedFullMove = fenParts.length >= 6 ? parseInt(fenParts[5], 10) : NaN;
+
+      let res;
+      try {
+        res = chess.move({ from, to, promotion });
+      } catch {
+        res = null;
+      }
       if (!res) return false;
 
+      if (isBranching) {
+        sessionNonceRef.current += 1;
+      }
       const fenAfter = chess.fen();
       const movingColor = res.color as PieceColor;
       const ply = baseMoves.length + 1;
-      const moveNumber = Math.ceil(ply / 2);
+      const moveNumber =
+        Number.isFinite(parsedFullMove) && parsedFullMove >= 1 ? parsedFullMove : Math.ceil(ply / 2);
       const uci = `${res.from}${res.to}${res.promotion ?? ''}`;
       const sanHistory = [...baseMoves.map((m) => m.san), res.san];
       const nonce = sessionNonceRef.current;
@@ -280,7 +327,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         cachedBefore?.score ??
         (baseMoves.length > 0 ? baseMoves[baseMoves.length - 1].evalAfter : { cp: 20, mate: null });
 
-      const inBook = rootFen === DEFAULT_START_FEN && isMoveInOpeningBook(sanHistory, fenAfter);
+      const isStandardStart = rootFen === DEFAULT_START_FEN;
+      const inBook = isStandardStart && isMoveInOpeningBook(sanHistory, fenAfter);
 
       const provisionalFacts = extractTacticalFacts({
         fenBefore,
@@ -294,6 +342,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         evalBefore: provisionalEvalBefore,
         evalAfter: provisionalEvalBefore,
         bestMoveSan: cachedBefore?.bestMoveSan ?? null,
+        isStandardStart,
       });
 
       const provisionalRecord: MoveRecord = {
@@ -317,7 +366,10 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
         cpLoss: 0,
         classification: inBook ? 'book' : 'good',
         facts: provisionalFacts,
-        deterministicCoach: engineReady
+        provisional: true,
+        deterministicCoach: !autoAnalyze
+          ? 'Auto-Eval dimatikan; aktifkan Auto-Eval untuk menilai akurasi langkah ini.'
+          : engineReady
           ? 'Stockfish sedang menghitung akurasi langkah ini...'
           : 'Engine sedang dimuat...',
       };
@@ -328,6 +380,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
 
       // Evaluate move accurately with Stockfish for White OR Black
       if (engineReady && autoAnalyze) {
+        inFlightMoveFenRef.current = fenAfter;
+        const myEvalNonce = ++evalNonceRef.current;
         (async () => {
           setEvalLoading(true);
           try {
@@ -475,11 +529,19 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               classification,
               facts,
               deterministicCoach,
+              provisional: false,
             };
 
-            setMoves((prev) => prev.map((m) => (m.ply === ply ? finalized : m)));
+            setMoves((prev) =>
+              prev.map((m) =>
+                m.ply === ply && m.uci === uci && m.fenAfter === fenAfter ? finalized : m
+              )
+            );
           } finally {
-            if (sessionNonceRef.current === nonce) {
+            if (inFlightMoveFenRef.current === fenAfter) {
+              inFlightMoveFenRef.current = null;
+            }
+            if (evalNonceRef.current === myEvalNonce) {
               setEvalLoading(false);
             }
           }
@@ -551,6 +613,10 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
       });
     }
 
+    evalNonceRef.current += 1;
+    inFlightMoveFenRef.current = null;
+    setEngineEval(null);
+    setEvalLoading(false);
     setRootFen(DEFAULT_START_FEN);
     setMoves(seeded);
     setViewPly(seeded.length);
@@ -562,6 +628,10 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
     try {
       const validated = new Chess(trimmed);
       sessionNonceRef.current += 1;
+      evalNonceRef.current += 1;
+      inFlightMoveFenRef.current = null;
+      setEngineEval(null);
+      setEvalLoading(false);
       setRootFen(validated.fen());
       setMoves([]);
       setViewPly(0);
@@ -574,6 +644,10 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
 
   const handleResetBoard = () => {
     sessionNonceRef.current += 1;
+    evalNonceRef.current += 1;
+    inFlightMoveFenRef.current = null;
+    setEngineEval(null);
+    setEvalLoading(false);
     setRootFen(DEFAULT_START_FEN);
     setMoves([]);
     setViewPly(0);
@@ -622,12 +696,17 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
 
   const moveRows = useMemo(() => {
     const rows: { moveNumber: number; white?: MoveRecord; black?: MoveRecord }[] = [];
-    for (let i = 0; i < moves.length; i += 2) {
-      rows.push({
-        moveNumber: Math.floor(i / 2) + 1,
-        white: moves[i],
-        black: moves[i + 1],
-      });
+    for (const m of moves) {
+      if (m.color === 'w') {
+        rows.push({ moveNumber: m.moveNumber, white: m });
+      } else {
+        const last = rows[rows.length - 1];
+        if (last && !last.black && last.moveNumber === m.moveNumber) {
+          last.black = m;
+        } else {
+          rows.push({ moveNumber: m.moveNumber, black: m });
+        }
+      }
     }
     return rows;
   }, [moves]);
@@ -986,6 +1065,10 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  sessionNonceRef.current += 1;
+                  evalNonceRef.current += 1;
+                  inFlightMoveFenRef.current = null;
+                  setEvalLoading(false);
                   const next = moves.slice(0, -1);
                   setMoves(next);
                   setViewPly(next.length);
@@ -1034,8 +1117,9 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             {rootFen === DEFAULT_START_FEN && (
               <button
                 type="button"
+                disabled={fideStatus.isAutomaticOver}
                 onClick={() => onPracticePosition(currentFen, sanHistoryToView, orientation)}
-                className="px-3.5 py-1.5 rounded-lg btn-accent text-xs font-semibold inline-flex items-center gap-1.5"
+                className="px-3.5 py-1.5 rounded-lg btn-accent disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <Play className="w-3.5 h-3.5" />
                 Latih vs Stockfish
@@ -1048,10 +1132,6 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             moves={moves}
             selectedPly={viewPly}
             onSelectPly={(ply) => setViewPly(ply)}
-            onScrubEnd={(ply) => {
-              const target = ply === 0 ? rootFen : moves[ply - 1]?.fenAfter ?? rootFen;
-              if (autoAnalyze) void analyzeFen(target, sessionNonceRef.current);
-            }}
           />
         </div>
 
@@ -1073,7 +1153,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => void analyzeFen(currentFen, sessionNonceRef.current)}
+                onClick={() => void analyzeFen(currentFen)}
                 disabled={!engineReady || evalLoading}
                 className="px-3 py-1.5 rounded-xl btn-accent-soft border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
               >
@@ -1118,7 +1198,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
             <div className="rounded-xl ui-surface-deep border border-slate-800 p-3 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-slate-400">
                 <span className="font-semibold text-accent">
-                  Garis Teratas Stockfish {engineEval ? `(Depth ${engineEval.depth})` : ''}
+                  Garis Teratas Stockfish{' '}
+                  {engineEval && engineEval.fen === currentFen ? `(Depth ${engineEval.depth})` : ''}
                 </span>
                 {evalLoading ? (
                   <span className="font-mono text-accent inline-flex items-center gap-1">
@@ -1128,7 +1209,7 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   <span className="font-mono font-bold text-white">{formatEngineScore(evalBarScore)}</span>
                 )}
               </div>
-              {engineEval && engineEval.lines.length > 0 ? (
+              {engineEval && engineEval.fen === currentFen && engineEval.lines.length > 0 ? (
                 engineEval.lines.slice(0, 3).map((line) => (
                   <div key={line.multipv} className="flex items-center gap-2 text-xs font-mono">
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-accent-light min-w-[44px] text-center font-bold text-[11px]">
@@ -1157,6 +1238,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   type="button"
                   onClick={() => setViewPly(0)}
                   disabled={viewPly === 0}
+                  aria-label="Ke posisi awal"
+                  title="Ke posisi awal"
                   className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                 >
                   <ChevronFirst className="w-3.5 h-3.5" />
@@ -1165,6 +1248,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   type="button"
                   onClick={() => setViewPly((p) => Math.max(0, p - 1))}
                   disabled={viewPly === 0}
+                  aria-label="Langkah sebelumnya"
+                  title="Langkah sebelumnya"
                   className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -1173,6 +1258,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   type="button"
                   onClick={() => setViewPly((p) => Math.min(moves.length, p + 1))}
                   disabled={viewPly >= moves.length}
+                  aria-label="Langkah berikutnya"
+                  title="Langkah berikutnya"
                   className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -1181,6 +1268,8 @@ export const OpeningExplorerView: React.FC<OpeningExplorerViewProps> = ({
                   type="button"
                   onClick={() => setViewPly(moves.length)}
                   disabled={viewPly >= moves.length}
+                  aria-label="Ke langkah terakhir"
+                  title="Ke langkah terakhir"
                   className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
                 >
                   <ChevronLast className="w-3.5 h-3.5" />

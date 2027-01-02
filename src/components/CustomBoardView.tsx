@@ -113,10 +113,15 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
   engineReady,
   onPlayAgainstStockfish,
 }) => {
-  const [boardState, setBoardState] = useState<CustomBoardState>(
-    () => fenToCustomBoardState(ONLY_KINGS_FEN)!
-  );
-  const [undoStack, setUndoStack] = useState<CustomBoardState[]>([]);
+  const [editorHistory, setEditorHistory] = useState<{
+    current: CustomBoardState;
+    undoStack: CustomBoardState[];
+  }>(() => ({
+    current: fenToCustomBoardState(ONLY_KINGS_FEN)!,
+    undoStack: [],
+  }));
+  const boardState = editorHistory.current;
+  const undoStack = editorHistory.undoStack;
   const [orientation, setOrientation] = useState<PieceColor>('w');
   const [activeTool, setActiveTool] = useState<EditorTool>({
     kind: 'piece',
@@ -145,6 +150,25 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
   const analysisNonceRef = useRef<number>(0);
   const analysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
   const dragSourceSquareRef = useRef<Square | null>(null);
+  const dragCancelledByEscapeRef = useRef<boolean>(false);
+
+  // Clear local engine cache when Stockfish restarts/switches variants
+  useEffect(() => {
+    if (!engineReady) {
+      analysisCacheRef.current.clear();
+    }
+  }, [engineReady]);
+
+  // Track Escape key so cancelling a piece drag does not delete the dragged piece
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragSourceSquareRef.current) {
+        dragCancelledByEscapeRef.current = true;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const validation = useMemo(() => validateCustomPosition(boardState), [boardState]);
   const availCastling = useMemo(
@@ -156,12 +180,6 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
     [boardState.pieces, boardState.turn]
   );
 
-  // Sync FEN text box whenever board edits occur
-  useEffect(() => {
-    setFenDraft(validation.fen);
-    setFenInputError(null);
-  }, [validation.fen]);
-
   // Active FEN for Stockfish analysis (edited position in 'edit' mode, or latest sandbox position in 'play' mode)
   const activeFen = useMemo(() => {
     if (mode === 'play' && sandboxMoves.length > 0) {
@@ -169,6 +187,12 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
     }
     return validation.fen;
   }, [mode, sandboxMoves, validation.fen]);
+
+  // Sync FEN text box to activeFen (stays accurate in both Edit mode and Uji Langkah sandbox mode)
+  useEffect(() => {
+    setFenDraft(activeFen);
+    setFenInputError(null);
+  }, [activeFen]);
 
   const activeChess = useMemo(() => {
     if (!validation.valid) return null;
@@ -209,13 +233,20 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
         terminalMessage: 'Pat (Stalemate / Remis) — tidak ada langkah legal tersisa.',
       };
     }
-    if (activeChess.isDraw()) {
+    if (activeChess.isInsufficientMaterial()) {
+      return {
+        canAnalyze: false,
+        turn: activeChess.turn() as PieceColor,
+        terminalMessage:
+          'Materi tidak cukup untuk skakmat (Remis teoretis). Tambahkan bidak di papan untuk meminta langkah terbaik Stockfish.',
+      };
+    }
+    if (activeChess.isDrawByFiftyMoves()) {
       return {
         canAnalyze: activeChess.moves().length > 0,
         turn: activeChess.turn() as PieceColor,
-        terminalMessage: activeChess.isInsufficientMaterial()
-          ? 'Materi tidak cukup untuk skakmat (Remis teoretis).'
-          : null,
+        terminalMessage:
+          'Jam 50-langkah sudah mencapai 100 ply (klaim remis FIDE Pasal 9.3), permainan masih bisa dilanjutkan.',
       };
     }
     return {
@@ -225,20 +256,24 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
     };
   }, [validation.valid, activeChess, boardState.turn]);
 
+  // Atomic pure state update (safe under React 19 <StrictMode> double-invocation)
   const commitBoardState = useCallback((next: CustomBoardState) => {
-    setBoardState((prev) => {
-      setUndoStack((stack) => [...stack.slice(-24), prev]);
-      return next;
-    });
+    setEditorHistory((prev) => ({
+      current: next,
+      undoStack: [...prev.undoStack.slice(-24), prev.current],
+    }));
     setSandboxMoves([]);
     setSelectedMoveSource(null);
   }, []);
 
   const handleUndoEdit = () => {
-    if (undoStack.length === 0) return;
-    const prev = undoStack[undoStack.length - 1];
-    setUndoStack((stack) => stack.slice(0, -1));
-    setBoardState(prev);
+    setEditorHistory((prev) => {
+      if (prev.undoStack.length === 0) return prev;
+      return {
+        current: prev.undoStack[prev.undoStack.length - 1],
+        undoStack: prev.undoStack.slice(0, -1),
+      };
+    });
     setSandboxMoves([]);
     setSelectedMoveSource(null);
   };
@@ -286,13 +321,19 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
     [engineReady]
   );
 
+  // Invalidate any stale manual/auto analysis whenever the target FEN or analyzability changes
+  useEffect(() => {
+    analysisNonceRef.current += 1;
+    setAnalyzing(false);
+    if (!activeStatus.canAnalyze) {
+      setAnalysis(null);
+      setAnalysisError(null);
+    }
+  }, [activeFen, activeStatus.canAnalyze]);
+
   // Debounced auto-analysis whenever the active valid playable FEN changes
   useEffect(() => {
     if (!engineReady || !autoAnalyze || !activeStatus.canAnalyze) {
-      if (!activeStatus.canAnalyze) {
-        setAnalysis(null);
-        setAnalysisError(null);
-      }
       return;
     }
 
@@ -405,6 +446,7 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
   };
 
   const handleBoardPieceDragStart = (e: React.DragEvent, fromSq: Square, piece: PlacedPiece) => {
+    dragCancelledByEscapeRef.current = false;
     dragSourceSquareRef.current = fromSq;
     e.dataTransfer.setData(
       'application/x-karsa-piece',
@@ -415,8 +457,10 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
 
   const handleBoardPieceDragEnd = (e: React.DragEvent, fromSq: Square) => {
     setDragHoverSquare(null);
-    // Dropping a board piece outside the board removes it (standard Lichess/Chess.com behavior)
-    if (e.dataTransfer.dropEffect === 'none' && dragSourceSquareRef.current === fromSq) {
+    const wasEscaped = dragCancelledByEscapeRef.current;
+    dragCancelledByEscapeRef.current = false;
+    // Dropping a board piece outside the board removes it unless canceled via Escape
+    if (!wasEscaped && e.dataTransfer.dropEffect === 'none' && dragSourceSquareRef.current === fromSq) {
       commitBoardState(placePieceOnCustomBoard(boardState, fromSq, null));
     }
     dragSourceSquareRef.current = null;
@@ -818,7 +862,20 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
                           <div
                             key={sq}
                             data-square={sq}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={
+                              piece
+                                ? `Petak ${sq}, ${piece.color === 'w' ? 'Putih' : 'Hitam'} ${PIECE_NAMES_ID[piece.type]}`
+                                : `Petak ${sq}, kosong`
+                            }
                             onClick={() => handleEditorSquareClick(sq)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleEditorSquareClick(sq);
+                              }
+                            }}
                             onContextMenu={(e) => handleEditorSquareRightClick(e, sq)}
                             onDragOver={(e) => {
                               e.preventDefault();
@@ -1243,14 +1300,14 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
 
             {/* Side to Move */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-slate-300">
+              <p className="block text-xs font-semibold text-slate-300">
                 Siapa yang Jalan Duluan?
-              </label>
+              </p>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    commitBoardState({ ...boardState, turn: 'w' });
+                    commitBoardState({ ...boardState, turn: 'w', enPassant: '-' });
                     setMode('edit');
                   }}
                   className={`px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${
@@ -1264,7 +1321,7 @@ export const CustomBoardView: React.FC<CustomBoardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    commitBoardState({ ...boardState, turn: 'b' });
+                    commitBoardState({ ...boardState, turn: 'b', enPassant: '-' });
                     setMode('edit');
                   }}
                   className={`px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${

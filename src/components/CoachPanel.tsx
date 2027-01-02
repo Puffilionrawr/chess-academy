@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   EyeOff,
@@ -55,6 +55,11 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   onOpenSettings,
 }) => {
   const [questionInput, setQuestionInput] = useState('');
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [chatMessages.length]);
 
   const hideFeedback = coachMode === 'exam' && !isReviewActive;
 
@@ -77,7 +82,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
           <p className="text-xs text-slate-400 mt-1.5 max-w-sm leading-relaxed">
             Penilaian langkah, evaluasi Stockfish, dan komentar pelatih disembunyikan sementara agar kamu melatih
             kalkulasi secara mandiri. Semua analisis akan terbuka penuh saat permainan selesai atau kamu klik{' '}
-            <strong className="text-slate-200">Akhiri & Review</strong>.
+            <strong className="text-slate-200">Selesaikan Permainan</strong>.
           </p>
         </div>
       </div>
@@ -180,7 +185,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                     {selectedMove.aiError}
                   </p>
                 )}
-                {hasGeminiKey && (
+                {hasGeminiKey && !selectedMove.provisional && (
                   <button
                     type="button"
                     onClick={() => onRequestGeminiForMove(selectedMove)}
@@ -264,7 +269,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
           </div>
 
           {chatMessages.length > 0 && (
-            <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
+            <div className="max-h-44 overflow-y-auto space-y-2 pr-1" aria-live="polite">
               {chatMessages.map((msg) => (
                 <div
                   key={msg.id}
@@ -282,6 +287,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                   {msg.content}
                 </div>
               ))}
+              <div ref={chatEndRef} />
             </div>
           )}
 
@@ -304,6 +310,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               type="text"
               value={questionInput}
               onChange={(e) => setQuestionInput(e.target.value)}
+              aria-label="Tanya pelatih tentang posisi ini"
               placeholder={
                 hasGeminiKey
                   ? 'Contoh: Kenapa bukan Gajah ke c4?'
@@ -316,6 +323,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               disabled={chatLoading || !questionInput.trim()}
               className="px-3 py-2 rounded-xl btn-accent disabled:opacity-40 transition-colors"
               title="Kirim pertanyaan"
+              aria-label="Kirim pertanyaan ke pelatih"
             >
               {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             </button>

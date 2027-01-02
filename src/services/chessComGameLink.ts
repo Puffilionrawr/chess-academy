@@ -327,8 +327,15 @@ export function parseChessComGameUrl(rawInput: string): ParseGameUrlResult {
   };
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 13000): Promise<T> {
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  timeoutMs = 13000,
+  callerSignal?: AbortSignal
+): Promise<T> {
+  if (callerSignal?.aborted) throw new Error('LINK_ABORTED');
   const controller = new AbortController();
+  const onCallerAbort = () => controller.abort();
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
@@ -337,16 +344,19 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 13000): Promise<
       signal: controller.signal,
     });
     if (res.status === 404) throw new Error('CHESS_COM_404');
+    if (res.status === 410) throw new Error('CHESS_COM_410');
     if (res.status === 429) throw new Error('CHESS_COM_429');
     if (!res.ok) throw new Error(`HTTP_${res.status}`);
     return (await res.json()) as T;
   } catch (err) {
+    if (callerSignal?.aborted) throw new Error('LINK_ABORTED');
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error('Permintaan ke API Chess.com melewati batas waktu (timeout).');
     }
     throw err;
   } finally {
     window.clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
   }
 }
 
@@ -374,8 +384,10 @@ export async function resolveChessComGameFromLink(params: {
   usernameOverride?: string;
   /** Optional YYYY-MM filter (e.g. "2026-12") to jump straight to an older archive month */
   yearMonth?: string;
+  signal?: AbortSignal;
   onProgress?: (stage: string) => void;
 }): Promise<ResolveGameLinkResult> {
+  const signal = params.signal;
   const parsedRes = parseChessComGameUrl(params.rawUrl);
   if (!parsedRes.ok) {
     return {
@@ -388,34 +400,7 @@ export async function resolveChessComGameFromLink(params: {
   }
   const parsed = parsedRes.data;
 
-  // 1. Check recent link review history first (instant if PGN is stored)
-  const savedHistory = loadRecentLinkReviews();
-  const historyHit = savedHistory.find(
-    (item) => matchesRawGameId(item.game.url, parsed.gameId, parsed.gameType) && Boolean(item.game.pgn)
-  );
-  if (historyHit) {
-    return {
-      ok: true,
-      game: historyHit.game,
-      displayUsername: historyHit.displayUsername,
-      resolvedFrom: 'cache',
-      matchedUsername: historyHit.displayUsername,
-    };
-  }
-
-  // 2. Check scouting cache (instant if already scouted)
-  const cachedHit = findCachedScoutedGameById(parsed.gameId, parsed.gameType);
-  if (cachedHit) {
-    return {
-      ok: true,
-      game: cachedHit.game,
-      displayUsername: cachedHit.displayUsername,
-      resolvedFrom: 'cache',
-      matchedUsername: cachedHit.displayUsername,
-    };
-  }
-
-  // 3. Build prioritized candidate username list
+  // Parse explicit username override first so cache hits honor the requested perspective
   const explicitRaw = (params.usernameOverride ?? '').trim();
   let explicitUsername: string | null = null;
   if (explicitRaw) {
@@ -431,6 +416,40 @@ export async function resolveChessComGameFromLink(params: {
     explicitUsername = uParsed.username;
   }
 
+  // 1. Check recent link review history first (instant if PGN is stored & matches override if given)
+  const savedHistory = loadRecentLinkReviews();
+  const historyHit = savedHistory.find(
+    (item) =>
+      matchesRawGameId(item.game.url, parsed.gameId, parsed.gameType) &&
+      Boolean(item.game.pgn) &&
+      (!explicitUsername || item.displayUsername.toLowerCase() === explicitUsername)
+  );
+  if (historyHit) {
+    return {
+      ok: true,
+      game: historyHit.game,
+      displayUsername: historyHit.displayUsername,
+      resolvedFrom: 'cache',
+      matchedUsername: historyHit.displayUsername,
+    };
+  }
+
+  // 2. Check scouting cache (instant if already scouted & matches override if given)
+  const cachedHit = findCachedScoutedGameById(parsed.gameId, parsed.gameType);
+  if (
+    cachedHit &&
+    (!explicitUsername || cachedHit.displayUsername.toLowerCase() === explicitUsername)
+  ) {
+    return {
+      ok: true,
+      game: cachedHit.game,
+      displayUsername: cachedHit.displayUsername,
+      resolvedFrom: 'cache',
+      matchedUsername: cachedHit.displayUsername,
+    };
+  }
+
+  // 3. Build prioritized candidate username list
   const candidates: Array<{ username: string; maxArchives: number; isExplicit: boolean }> = [];
   const seen = new Set<string>();
   const addCandidate = (u: string | null, maxArchives: number, isExplicit: boolean) => {
@@ -465,8 +484,13 @@ export async function resolveChessComGameFromLink(params: {
 
   const cleanYearMonth = (params.yearMonth ?? '').trim();
   const ymMatch = cleanYearMonth.match(/^(\d{4})-(\d{2})$/);
+  let lastNetworkError: string | null = null;
+  let hadAnySuccessfulProbe = false;
 
   for (const cand of candidates) {
+    if (signal?.aborted) {
+      throw new Error('LINK_ABORTED');
+    }
     try {
       let archiveUrls: string[];
       if (ymMatch) {
@@ -476,14 +500,18 @@ export async function resolveChessComGameFromLink(params: {
       } else {
         params.onProgress?.(`Mengambil daftar arsip akun "${cand.username}"...`);
         const archPayload = await fetchJsonWithTimeout<{ archives?: string[] }>(
-          `${CHESS_COM_API_BASE}/player/${encodeURIComponent(cand.username)}/games/archives`
+          `${CHESS_COM_API_BASE}/player/${encodeURIComponent(cand.username)}/games/archives`,
+          13000,
+          signal
         );
+        hadAnySuccessfulProbe = true;
         const all = archPayload.archives ?? [];
         // Search newest monthly archives first
         archiveUrls = all.slice(-cand.maxArchives).reverse();
       }
 
       for (let i = 0; i < archiveUrls.length; i++) {
+        if (signal?.aborted) throw new Error('LINK_ABORTED');
         const archiveUrl = archiveUrls[i];
         const ymLabel = archiveUrl.match(/\/(\d{4})\/(\d{2})$/)
           ? archiveUrl.slice(-7)
@@ -494,8 +522,10 @@ export async function resolveChessComGameFromLink(params: {
 
         const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
           archiveUrl,
-          15000
+          15000,
+          signal
         );
+        hadAnySuccessfulProbe = true;
         const foundRaw = (monthPayload.games ?? []).find((g) =>
           matchesRawGameId(g.url, parsed.gameId, parsed.gameType)
         );
@@ -525,7 +555,9 @@ export async function resolveChessComGameFromLink(params: {
               error: 'Gagal membaca metadata partai dari arsip Chess.com.',
             };
           }
-          saveRecentScoutedUsername(built.displayUsername);
+          if (!signal?.aborted) {
+            saveRecentScoutedUsername(built.displayUsername);
+          }
           return {
             ok: true,
             game: built.game,
@@ -536,12 +568,31 @@ export async function resolveChessComGameFromLink(params: {
         }
       }
     } catch (err) {
+      if (err instanceof Error && err.message === 'LINK_ABORTED') {
+        throw err;
+      }
       if (err instanceof Error && err.message === 'CHESS_COM_404' && cand.isExplicit) {
+        if (ymMatch) {
+          return {
+            ok: false,
+            needsUsername: false,
+            parsed,
+            error: `Tidak ada arsip partai pada bulan ${ymMatch[1]}-${ymMatch[2]} untuk akun "${cand.username}". Coba ubah Bulan & Tahun atau periksa username pemain.`,
+          };
+        }
         return {
           ok: false,
           needsUsername: true,
           parsed,
           error: `Akun Chess.com "${cand.username}" tidak ditemukan. Periksa ejaan username pemain.`,
+        };
+      }
+      if (err instanceof Error && err.message === 'CHESS_COM_410' && cand.isExplicit) {
+        return {
+          ok: false,
+          needsUsername: true,
+          parsed,
+          error: `Akun Chess.com "${cand.username}" sudah ditutup permanen (HTTP 410). Gunakan tab "Tempel PGN" jika kamu memiliki salinan PGN-nya.`,
         };
       }
       if (err instanceof Error && err.message === 'CHESS_COM_429') {
@@ -564,7 +615,23 @@ export async function resolveChessComGameFromLink(params: {
               : 'Gagal menghubungi API Chess.com. Periksa koneksi internetmu.',
         };
       }
+      if (
+        err instanceof Error &&
+        err.message !== 'CHESS_COM_404' &&
+        err.message !== 'CHESS_COM_410'
+      ) {
+        lastNetworkError = err.message;
+      }
     }
+  }
+
+  if (!hadAnySuccessfulProbe && lastNetworkError) {
+    return {
+      ok: false,
+      needsUsername: false,
+      parsed,
+      error: lastNetworkError,
+    };
   }
 
   if (explicitUsername || parsed.usernameHint) {
@@ -637,6 +704,10 @@ export function buildScoutedGameFromPgn(
   let outcome: GameOutcome = 'draw';
   if (resultHeader === '1-0') outcome = 'win';
   else if (resultHeader === '0-1') outcome = 'loss';
+  else if (chess.isCheckmate()) {
+    // Derive winner from checkmated side when PGN lacks a [Result] tag
+    outcome = chess.turn() === 'b' ? 'win' : 'loss';
+  }
 
   const terminationText = headers.Termination?.trim();
   const terminationLabel =
@@ -659,14 +730,13 @@ export function buildScoutedGameFromPgn(
   }
 
   const sourceLink = headers.Link?.trim() || headers.Site?.trim();
-  const validLink =
-    sourceLink && /^https?:\/\//i.test(sourceLink)
-      ? sourceLink
-      : `pgn://local/${Date.now()}`;
+  const httpLink =
+    sourceLink && /^https?:\/\//i.test(sourceLink) ? sourceLink : '';
+  const uniqueLocalId = `pgn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   const game: ScoutedGame = {
-    id: validLink.startsWith('http') ? validLink : `pgn-${Date.now()}`,
-    url: validLink.startsWith('http') ? validLink : 'https://www.chess.com/',
+    id: httpLink || uniqueLocalId,
+    url: httpLink,
     endTimeUnix,
     timeClass: inferTimeClassFromPgnControl(headers.TimeControl),
     timeControl: headers.TimeControl || '-',
@@ -676,8 +746,8 @@ export function buildScoutedGameFromPgn(
     opponentUsername: blackName,
     opponentRating: blackElo,
     outcome,
-    playerResultCode: resultHeader === '1-0' ? 'win' : resultHeader === '0-1' ? 'resigned' : 'agreed',
-    opponentResultCode: resultHeader === '0-1' ? 'win' : resultHeader === '1-0' ? 'resigned' : 'agreed',
+    playerResultCode: outcome === 'win' ? 'win' : outcome === 'loss' ? (chess.isCheckmate() ? 'checkmated' : 'resigned') : 'agreed',
+    opponentResultCode: outcome === 'loss' ? 'win' : outcome === 'win' ? (chess.isCheckmate() ? 'checkmated' : 'resigned') : 'agreed',
     terminationCategory: chess.isCheckmate() ? 'checkmate' : outcome === 'draw' ? 'draw' : 'other',
     terminationLabel,
     eco: opening.eco,
@@ -703,23 +773,21 @@ export function loadRecentLinkReviews(): SavedLinkReviewItem[] {
 }
 
 export function saveRecentLinkReview(item: SavedLinkReviewItem): SavedLinkReviewItem[] {
-  const existing = loadRecentLinkReviews().filter(
-    (x) => x.id !== item.id && x.game.url !== item.game.url
-  );
+  const hasRealUrl = Boolean(item.game.url && /^https?:\/\//i.test(item.game.url));
+  const existing = loadRecentLinkReviews().filter((x) => {
+    if (x.id === item.id) return false;
+    if (hasRealUrl && item.source === 'link' && x.game.url === item.game.url) return false;
+    return true;
+  });
   const next = [item, ...existing].slice(0, MAX_LINK_REVIEWS);
-  try {
-    localStorage.setItem(LINK_REVIEW_HISTORY_KEY, JSON.stringify(next));
-  } catch {
-    // Fallback without PGN if quota is tight
-    const compact = next.map((x) => {
-      const { pgn: _omit, ...restGame } = x.game;
-      void _omit;
-      return { ...x, game: restGame };
-    });
+
+  // Evict oldest entries on QuotaExceededError instead of stripping PGNs from local pasted PGNs
+  for (let cap = next.length; cap >= 1; cap--) {
     try {
-      localStorage.setItem(LINK_REVIEW_HISTORY_KEY, JSON.stringify(compact));
+      localStorage.setItem(LINK_REVIEW_HISTORY_KEY, JSON.stringify(next.slice(0, cap)));
+      return next.slice(0, cap);
     } catch {
-      // Ignore
+      // Retry with fewer entries
     }
   }
   return next;

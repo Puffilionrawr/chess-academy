@@ -1,3 +1,4 @@
+import { Chess } from 'chess.js';
 import {
   classifyMove,
   computeAverageAccuracy,
@@ -6,6 +7,7 @@ import {
 import {
   detectMoveSacrificeAndRecapture,
   extractTacticalFacts,
+  findHangingPieces,
 } from '../src/services/tacticalAnalyzer.ts';
 import { parsePgnForReview } from '../src/services/gameReviewAnalyzer.ts';
 
@@ -333,5 +335,42 @@ assertEq(
   'true',
   `Blended accuracy with mate-in-1 blunder lands realistically near Chess.com 71% (got ${whiteAcc}%)`
 );
+
+// 11. Audit regression: walking into forced mate from an already-losing position (<= 5% EP) is ALWAYS Blunder unless exact best
+assertEq(
+  classifyMove({
+    playedUci: 'g1h1',
+    bestMoveUci: 'g1f1',
+    winProbLoss: 2.5,
+    cpLoss: 300,
+    inBook: false,
+    evalBeforeWinPct: 2.5,
+    evalAfterWinPct: 0,
+    allowedMate: true,
+  }),
+  'blunder',
+  'allowedMate at <= 5% EP classifies as Blunder (not Good/Excellent)'
+);
+
+// 12. Audit regression: opponent King cannot legally capture a defended piece and must not shadow cheaper attackers
+{
+  // White Knight on e5 defended by pawn d4, attacked by Black King on e6 + Black Bishop on g7 (1 legal attacker vs 1 defender, equal value)
+  const defendedFromKingChess = new Chess('8/6b1/4k3/4N3/3P4/8/8/4K3 w - - 0 1');
+  const hanging = findHangingPieces(defendedFromKingChess, 'w');
+  assertEq(
+    String(hanging.some((h) => h.square === 'e5')),
+    'false',
+    'Defended Knight attacked by opponent King + equal Bishop is NOT falsely flagged as outnumbered/hanging'
+  );
+
+  // White Queen on e5 defended by Rook e1, attacked by Black King on e6 + Black Pawn on d6 (cheaper attacker = pawn!)
+  const queenVsKingPawn = new Chess('8/8/3pk3/4Q3/8/8/8/4R1K1 w - - 0 1');
+  const qHanging = findHangingPieces(queenVsKingPawn, 'w');
+  assertEq(
+    String(qHanging.some((h) => h.square === 'e5')),
+    'true',
+    'Defended Queen attacked by opponent King + Pawn detects Pawn as cheaper attacker (King does not shadow)'
+  );
+}
 
 console.log('\nALL 10-TIER CHESS.COM-STYLE CLASSIFIER TESTS PASSED!');

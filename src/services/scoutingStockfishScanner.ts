@@ -1,7 +1,7 @@
 import { Chess } from 'chess.js';
 import { stockfishService } from './stockfishEngine';
 import { detectGamePhase } from './tacticalAnalyzer';
-import type { EngineScore, PieceColor } from '../types/chess';
+import type { PieceColor } from '../types/chess';
 import type {
   PhaseErrorStat,
   ScoutedGame,
@@ -32,6 +32,38 @@ function round1(n: number): number {
 }
 
 /**
+ * Selects up to `limit` player moves spanning the FULL game (including late middlegame & endgame)
+ * so long losses never have their deciding endgame moves truncated.
+ */
+function selectStratifiedMoves<T>(moves: T[], limit: number): T[] {
+  if (moves.length <= limit) return moves;
+
+  // Always retain the final 6 losing moves so deciding endgame/tactical errors are captured
+  const tailCount = Math.min(6, Math.floor(limit / 3));
+  const headBudget = limit - tailCount;
+  const headPool = moves.slice(0, moves.length - tailCount);
+  const picked: T[] = [];
+
+  for (let i = 0; i < headBudget; i++) {
+    const idx = Math.floor((i * headPool.length) / headBudget);
+    picked.push(headPool[idx]);
+  }
+  picked.push(...moves.slice(moves.length - tailCount));
+  return picked;
+}
+
+interface PreparedScanGame {
+  game: ScoutedGame;
+  targetColor: PieceColor;
+  playerMovesToScan: Array<{
+    ply: number;
+    fenBefore: string;
+    fenAfter: string;
+    phase: 'opening' | 'middlegame' | 'endgame';
+  }>;
+}
+
+/**
  * Runs a fast, bounded client-side Stockfish WebAssembly scan across up to `maxGames` recent
  * losses to quantify where the player's blunders concentrate (Opening / Middlegame / Endgame).
  * Designed to stay responsive in-browser using shallow depth + low movetime per ply.
@@ -46,12 +78,65 @@ export async function scanRecentLossesWithStockfish(params: {
   const maxGames = params.maxGames ?? 5;
   const maxPlayerMovesPerGame = params.maxPlayerMovesPerGame ?? 24;
 
-  const candidates = params.games
-    .filter((g) => g.outcome === 'loss' && Boolean(g.pgn))
-    .slice(0, maxGames);
+  // Pre-parse and filter valid >=8-ply losses BEFORE slicing to maxGames so short abandons don't waste slots
+  const preparedGames: PreparedScanGame[] = [];
+  for (const game of params.games) {
+    if (preparedGames.length >= maxGames) break;
+    if (game.outcome !== 'loss' || !game.pgn) continue;
 
-  if (candidates.length === 0) {
-    throw new Error('Tidak ada kekalahan terbaru dengan PGN yang tersedia untuk di-scan Stockfish.');
+    const parser = new Chess();
+    try {
+      parser.loadPgn(game.pgn);
+    } catch {
+      continue;
+    }
+
+    const history = parser.history({ verbose: true });
+    if (history.length < 8) continue;
+
+    const headers = parser.getHeaders();
+    const startFen = headers.FEN && headers.SetUp === '1' ? headers.FEN : undefined;
+
+    let replay: Chess;
+    try {
+      replay = startFen ? new Chess(startFen) : new Chess();
+    } catch {
+      continue;
+    }
+
+    const targetColor: PieceColor = game.playerColor;
+    const playerMoveSteps: PreparedScanGame['playerMovesToScan'] = [];
+
+    try {
+      for (let i = 0; i < history.length; i++) {
+        const fenBefore = replay.fen();
+        const mv = replay.move(history[i].san);
+        if (!mv) break;
+        const fenAfter = replay.fen();
+        const ply = i + 1;
+        if (mv.color === targetColor && ply >= 7) {
+          playerMoveSteps.push({
+            ply,
+            fenBefore,
+            fenAfter,
+            phase: detectGamePhase(replay, ply),
+          });
+        }
+      }
+    } catch {
+      continue;
+    }
+
+    if (playerMoveSteps.length === 0) continue;
+    preparedGames.push({
+      game,
+      targetColor,
+      playerMovesToScan: selectStratifiedMoves(playerMoveSteps, maxPlayerMovesPerGame),
+    });
+  }
+
+  if (preparedGames.length === 0) {
+    throw new Error('Tidak ada kekalahan terbaru dengan PGN valid untuk di-scan Stockfish.');
   }
 
   const accum = {
@@ -64,61 +149,12 @@ export async function scanRecentLossesWithStockfish(params: {
   const scannedGameUrls: string[] = [];
   let gamesScanned = 0;
 
-  for (let gi = 0; gi < candidates.length; gi++) {
+  for (let gi = 0; gi < preparedGames.length; gi++) {
     if (params.signal?.aborted) {
       throw new Error('SCAN_ABORTED');
     }
 
-    const game = candidates[gi];
-    const pgn = game.pgn;
-    if (!pgn) continue;
-
-    const parser = new Chess();
-    try {
-      parser.loadPgn(pgn);
-    } catch {
-      continue;
-    }
-
-    const history = parser.history({ verbose: true });
-    if (history.length < 8) continue;
-
-    const replay = new Chess();
-    const targetColor: PieceColor = game.playerColor;
-
-    // Collect positions for the player's moves starting from ply 7 (move 4+) to skip opening move 1-3 noise
-    const moveSteps: Array<{
-      ply: number;
-      fenBefore: string;
-      fenAfter: string;
-      phase: 'opening' | 'middlegame' | 'endgame';
-      isPlayerMove: boolean;
-    }> = [];
-
-    for (let i = 0; i < history.length; i++) {
-      const fenBefore = replay.fen();
-      const mv = replay.move(history[i].san);
-      if (!mv) break;
-      const fenAfter = replay.fen();
-      const ply = i + 1;
-      const phase = detectGamePhase(replay, ply);
-      moveSteps.push({
-        ply,
-        fenBefore,
-        fenAfter,
-        phase,
-        isPlayerMove: mv.color === targetColor,
-      });
-    }
-
-    const playerMovesToScan = moveSteps
-      .filter((s) => s.isPlayerMove && s.ply >= 7)
-      .slice(0, maxPlayerMovesPerGame);
-
-    if (playerMovesToScan.length === 0) continue;
-
-    await stockfishService.newGame();
-    let prevScoreCache: { fen: string; score: EngineScore } | null = null;
+    const { game, targetColor, playerMovesToScan } = preparedGames[gi];
 
     for (let mi = 0; mi < playerMovesToScan.length; mi++) {
       if (params.signal?.aborted) {
@@ -128,22 +164,18 @@ export async function scanRecentLossesWithStockfish(params: {
       const step = playerMovesToScan[mi];
       params.onProgress?.({
         gameIndex: gi + 1,
-        totalGames: candidates.length,
+        totalGames: preparedGames.length,
         moveIndex: mi + 1,
         totalMovesInGame: playerMovesToScan.length,
         opponent: game.opponentUsername,
       });
 
-      const beforeScore =
-        prevScoreCache && prevScoreCache.fen === step.fenBefore
-          ? prevScoreCache.score
-          : (
-              await stockfishService.analyzePosition(step.fenBefore, {
-                depth: 8,
-                multiPv: 1,
-                moveTimeMs: 110,
-              })
-            ).score;
+      const beforeAnalysis = await stockfishService.analyzePosition(step.fenBefore, {
+        depth: 8,
+        multiPv: 1,
+        moveTimeMs: 110,
+        signal: params.signal,
+      });
 
       if (params.signal?.aborted) {
         throw new Error('SCAN_ABORTED');
@@ -153,20 +185,38 @@ export async function scanRecentLossesWithStockfish(params: {
         depth: 8,
         multiPv: 1,
         moveTimeMs: 110,
+        signal: params.signal,
       });
+
+      if (params.signal?.aborted) {
+        throw new Error('SCAN_ABORTED');
+      }
+
+      const beforeScore = beforeAnalysis.score;
       const afterScore = afterAnalysis.score;
-      prevScoreCache = { fen: step.fenAfter, score: afterScore };
 
       const beforeWin = scoreToSideWinPct(beforeScore, targetColor);
       const afterWin = scoreToSideWinPct(afterScore, targetColor);
-      const winLoss = Math.max(0, beforeWin - afterWin);
+      const rawWinLoss = Math.max(0, beforeWin - afterWin);
+
+      // Detect walking into forced mate even from an already losing position
+      const oppHadMateBefore =
+        beforeScore.mate !== null &&
+        ((targetColor === 'w' && beforeScore.mate < 0) ||
+          (targetColor === 'b' && beforeScore.mate > 0));
+      const oppHasMateAfter =
+        afterScore.mate !== null &&
+        ((targetColor === 'w' && afterScore.mate < 0) ||
+          (targetColor === 'b' && afterScore.mate > 0));
+      const allowedMate = !oppHadMateBefore && oppHasMateAfter;
+      const winLoss = allowedMate ? Math.max(rawWinLoss, 55) : rawWinLoss;
 
       allWinLosses.push(winLoss);
       const bucket = accum[step.phase];
       bucket.moves += 1;
       bucket.winLossSum += winLoss;
 
-      if (winLoss > 20) {
+      if (winLoss > 20 || allowedMate) {
         bucket.blunders += 1;
       } else if (winLoss > 10) {
         bucket.mistakes += 1;

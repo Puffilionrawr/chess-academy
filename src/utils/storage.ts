@@ -177,13 +177,19 @@ export function loadSavedGames(): SavedGameSummary[] {
 
 export function saveGameSummary(game: SavedGameSummary): SavedGameSummary[] {
   const existing = loadSavedGames().filter((g) => g.id !== game.id);
-  const next = [game, ...existing].slice(0, 30);
-  try {
-    localStorage.setItem(GAMES_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore quota errors
+  const fullList = [game, ...existing].slice(0, 30);
+  // Progressively trim older games on QuotaExceededError so the newest game is never silently dropped
+  const caps = [30, 20, 12, 6, 3, 1];
+  for (const cap of caps) {
+    const candidate = fullList.slice(0, cap);
+    try {
+      localStorage.setItem(GAMES_KEY, JSON.stringify(candidate));
+      return candidate;
+    } catch {
+      // Retry with smaller cap
+    }
   }
-  return next;
+  return fullList;
 }
 
 export function deleteSavedGame(id: string): SavedGameSummary[] {

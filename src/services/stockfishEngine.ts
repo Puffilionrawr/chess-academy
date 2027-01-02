@@ -8,10 +8,11 @@ import type {
 } from '../types/chess';
 import { uciLineToSan } from './tacticalAnalyzer';
 
-interface AnalyzeOptions {
+export interface AnalyzeOptions {
   depth?: number;
   multiPv?: number;
   moveTimeMs?: number;
+  signal?: AbortSignal;
 }
 
 interface ParsedInfoLine {
@@ -86,6 +87,11 @@ class StockfishWorkerClient {
   private readyPromise: Promise<void> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private activeListener: ((line: string) => void) | null = null;
+  private activeReject: ((err: Error) => void) | null = null;
+  private activeAbortCleanup: (() => void) | null = null;
+  private bootTimer: number | null = null;
+  private searchTimer: number | null = null;
+  private generation = 0;
   private variant: EngineVariant = 'sf19-nnue';
   private engineIdName: string = 'Stockfish';
 
@@ -97,8 +103,12 @@ class StockfishWorkerClient {
     return this.variant;
   }
 
+  public hasActiveWorker(): boolean {
+    return this.worker !== null || this.readyPromise !== null;
+  }
+
   public init(variant?: EngineVariant): Promise<void> {
-    if (variant && variant !== this.variant && this.worker) {
+    if (variant && variant !== this.variant && (this.worker || this.readyPromise)) {
       this.terminate();
     }
     if (variant) {
@@ -106,23 +116,33 @@ class StockfishWorkerClient {
     }
     if (this.readyPromise) return this.readyPromise;
 
-    this.readyPromise = this.bootWorker(this.variant).catch(async (primaryErr) => {
+    const myGen = this.generation;
+
+    this.readyPromise = this.bootWorker(this.variant, myGen).catch(async (primaryErr) => {
+      // Never cascade fallback if this worker was already superseded by a newer terminate()/switch
+      if (myGen !== this.generation) {
+        throw primaryErr;
+      }
       // Automatic fallback cascade: sf19-full -> sf19-nnue -> sf10-fast
       if (this.variant === 'sf19-full') {
-        this.terminate();
+        this.disposeWorkerOnly();
         this.variant = 'sf19-nnue';
         try {
-          return await this.bootWorker('sf19-nnue');
+          return await this.bootWorker('sf19-nnue', myGen);
         } catch {
-          this.terminate();
+          if (myGen !== this.generation) throw primaryErr;
+          this.disposeWorkerOnly();
           this.variant = 'sf10-fast';
-          return this.bootWorker('sf10-fast');
+          return this.bootWorker('sf10-fast', myGen);
         }
       }
       if (this.variant === 'sf19-nnue') {
-        this.terminate();
+        this.disposeWorkerOnly();
         this.variant = 'sf10-fast';
-        return this.bootWorker('sf10-fast');
+        return this.bootWorker('sf10-fast', myGen);
+      }
+      if (myGen === this.generation) {
+        this.readyPromise = null;
       }
       throw primaryErr;
     });
@@ -130,8 +150,45 @@ class StockfishWorkerClient {
     return this.readyPromise;
   }
 
-  private bootWorker(variant: EngineVariant): Promise<void> {
+  private clearBootTimer(): void {
+    if (this.bootTimer !== null) {
+      window.clearTimeout(this.bootTimer);
+      this.bootTimer = null;
+    }
+  }
+
+  private clearSearchTimers(): void {
+    if (this.searchTimer !== null) {
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    if (this.activeAbortCleanup) {
+      const cleanup = this.activeAbortCleanup;
+      this.activeAbortCleanup = null;
+      cleanup();
+    }
+  }
+
+  private disposeWorkerOnly(): void {
+    this.clearBootTimer();
+    this.clearSearchTimers();
+    try {
+      this.worker?.postMessage('quit');
+    } catch {
+      // Ignore
+    }
+    this.worker?.terminate();
+    this.worker = null;
+    this.activeListener = null;
+  }
+
+  private bootWorker(variant: EngineVariant, myGen: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
+      if (myGen !== this.generation) {
+        reject(new Error('WORKER_TERMINATED'));
+        return;
+      }
+
       try {
         const scriptUrl = getWorkerScriptUrl(variant);
         const worker = new Worker(scriptUrl);
@@ -140,8 +197,10 @@ class StockfishWorkerClient {
         let settled = false;
         // Larger timeout for 99 MB Full NNUE initial CDN download
         const timeoutMs = variant === 'sf19-full' ? 75000 : 20000;
-        const timeout = window.setTimeout(() => {
-          if (settled) return;
+        this.clearBootTimer();
+        this.bootTimer = window.setTimeout(() => {
+          this.bootTimer = null;
+          if (settled || myGen !== this.generation) return;
           settled = true;
           reject(new Error(`Stockfish (${variant}) timeout saat memuat WebAssembly.`));
         }, timeoutMs);
@@ -149,6 +208,7 @@ class StockfishWorkerClient {
         let sawUciOk = false;
 
         worker.onmessage = (event: MessageEvent) => {
+          if (myGen !== this.generation) return;
           const text = typeof event.data === 'string' ? event.data : String(event.data ?? '');
           const lines = text.split(/\r?\n/);
           for (const rawLine of lines) {
@@ -166,8 +226,9 @@ class StockfishWorkerClient {
             }
             if (sawUciOk && line === 'readyok' && !settled) {
               settled = true;
-              window.clearTimeout(timeout);
+              this.clearBootTimer();
               worker.onmessage = (ev: MessageEvent) => {
+                if (myGen !== this.generation) return;
                 const payload = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
                 for (const l of payload.split(/\r?\n/)) {
                   const trimmed = l.trim();
@@ -183,21 +244,39 @@ class StockfishWorkerClient {
         };
 
         worker.onerror = (err) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timeout);
-          reject(new Error(`Stockfish worker error: ${err.message || 'Gagal memuat file WebAssembly.'}`));
+          if (myGen !== this.generation) return;
+          if (!settled) {
+            settled = true;
+            this.clearBootTimer();
+            reject(
+              new Error(
+                `Stockfish worker error: ${err.message || 'Gagal memuat file WebAssembly.'}`
+              )
+            );
+            return;
+          }
+          // Post-boot runtime crash: fail the active search so queue never deadlocks
+          this.clearSearchTimers();
+          this.activeListener = null;
+          const rej = this.activeReject;
+          this.activeReject = null;
+          rej?.(new Error(`Stockfish worker crashed: ${err.message || 'runtime error'}`));
         };
 
         worker.postMessage('uci');
       } catch (err) {
+        this.clearBootTimer();
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(task, task);
+  private enqueue<T>(task: (gen: number) => Promise<T>): Promise<T> {
+    const scheduledGen = this.generation;
+    const next = this.queue.then(
+      () => task(scheduledGen),
+      () => task(scheduledGen)
+    );
     this.queue = next.catch(() => undefined);
     return next;
   }
@@ -206,17 +285,26 @@ class StockfishWorkerClient {
     this.worker?.postMessage(cmd);
   }
 
-  private waitReady(): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const safety = window.setTimeout(() => {
+  private waitReady(myGen: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (myGen !== this.generation) {
+        reject(new Error('WORKER_TERMINATED'));
+        return;
+      }
+      this.clearSearchTimers();
+      this.searchTimer = window.setTimeout(() => {
+        this.searchTimer = null;
         this.activeListener = null;
+        this.activeReject = null;
         resolve();
       }, 6000);
 
+      this.activeReject = reject;
       this.activeListener = (line: string) => {
         if (line === 'readyok') {
-          window.clearTimeout(safety);
+          this.clearSearchTimers();
           this.activeListener = null;
+          this.activeReject = null;
           resolve();
         }
       };
@@ -228,15 +316,26 @@ class StockfishWorkerClient {
     const depth = options.depth ?? 12;
     const multiPv = options.multiPv ?? 1;
     const moveTimeMs = options.moveTimeMs;
+    const signal = options.signal;
 
-    return this.enqueue(async () => {
+    if (signal?.aborted) {
+      return Promise.reject(new Error('SEARCH_ABORTED'));
+    }
+
+    return this.enqueue(async (myGen) => {
+      if (signal?.aborted) throw new Error('SEARCH_ABORTED');
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
+
       await this.init();
+      if (signal?.aborted) throw new Error('SEARCH_ABORTED');
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
 
       const chess = new Chess(fen);
-      if (chess.isGameOver()) {
+      // Do NOT short-circuit on 50-move rule (FIDE Art. 9.3 is claimable, play can continue!)
+      if (chess.isCheckmate() || chess.isStalemate() || chess.isInsufficientMaterial()) {
         const turn = chess.turn();
         const score: EngineScore = chess.isCheckmate()
-          ? { cp: null, mate: turn === 'w' ? -0 : 0 }
+          ? { cp: null, mate: turn === 'w' ? -1 : 1 }
           : { cp: 0, mate: null };
         return {
           fen,
@@ -251,16 +350,46 @@ class StockfishWorkerClient {
       const turn = chess.turn();
       this.post('setoption name Skill Level value 20');
       this.post(`setoption name MultiPV value ${multiPv}`);
-      await this.waitReady();
+      await this.waitReady(myGen);
+      if (signal?.aborted) throw new Error('SEARCH_ABORTED');
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
 
       const lineMap = new Map<number, ParsedInfoLine>();
 
-      const bestMoveUci = await new Promise<string | null>((resolve) => {
+      const bestMoveUci = await new Promise<string | null>((resolve, reject) => {
         const safetyMs = moveTimeMs ? moveTimeMs + 5000 : 12000;
-        const safetyTimer = window.setTimeout(() => {
-          this.post('stop');
+        let stopIssued = false;
+
+        this.clearSearchTimers();
+        this.searchTimer = window.setTimeout(() => {
+          if (myGen !== this.generation) return;
+          if (!stopIssued) {
+            stopIssued = true;
+            this.post('stop');
+            // Hard fallback if worker never answers bestmove after stop
+            this.searchTimer = window.setTimeout(() => {
+              this.searchTimer = null;
+              this.activeListener = null;
+              this.activeReject = null;
+              this.clearSearchTimers();
+              resolve(null);
+            }, 2000);
+          }
         }, safetyMs);
 
+        if (signal) {
+          const onAbort = () => {
+            if (myGen !== this.generation) return;
+            if (!stopIssued) {
+              stopIssued = true;
+              this.post('stop');
+            }
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          this.activeAbortCleanup = () => signal.removeEventListener('abort', onAbort);
+        }
+
+        this.activeReject = reject;
         this.activeListener = (line: string) => {
           if (line.startsWith('info ')) {
             const parsed = parseUciInfo(line, turn);
@@ -271,8 +400,13 @@ class StockfishWorkerClient {
               }
             }
           } else if (line.startsWith('bestmove ')) {
-            window.clearTimeout(safetyTimer);
+            this.clearSearchTimers();
             this.activeListener = null;
+            this.activeReject = null;
+            if (signal?.aborted) {
+              reject(new Error('SEARCH_ABORTED'));
+              return;
+            }
             const tokens = line.split(/\s+/);
             const bm = tokens[1] && tokens[1] !== '(none)' ? tokens[1] : null;
             resolve(bm);
@@ -312,25 +446,43 @@ class StockfishWorkerClient {
   }
 
   public pickOpponentMove(fen: string, difficulty: DifficultyPreset): Promise<string | null> {
-    return this.enqueue(async () => {
+    return this.enqueue(async (myGen) => {
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
       await this.init();
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
 
       const chess = new Chess(fen);
-      if (chess.isGameOver()) return null;
+      // Do NOT short-circuit on 50-move rule (FIDE Art. 9.3 allows continuing until 75-move auto draw)
+      if (chess.isCheckmate() || chess.isStalemate()) return null;
 
       this.post('setoption name MultiPV value 1');
       this.post(`setoption name Skill Level value ${difficulty.skillLevel}`);
-      await this.waitReady();
+      await this.waitReady(myGen);
+      if (myGen !== this.generation) throw new Error('WORKER_TERMINATED');
 
-      const bestMoveUci = await new Promise<string | null>((resolve) => {
-        const safetyTimer = window.setTimeout(() => {
-          this.post('stop');
+      const bestMoveUci = await new Promise<string | null>((resolve, reject) => {
+        let stopIssued = false;
+        this.clearSearchTimers();
+        this.searchTimer = window.setTimeout(() => {
+          if (myGen !== this.generation) return;
+          if (!stopIssued) {
+            stopIssued = true;
+            this.post('stop');
+            this.searchTimer = window.setTimeout(() => {
+              this.searchTimer = null;
+              this.activeListener = null;
+              this.activeReject = null;
+              resolve(null);
+            }, 2000);
+          }
         }, difficulty.moveTimeMs + 5000);
 
+        this.activeReject = reject;
         this.activeListener = (line: string) => {
           if (line.startsWith('bestmove ')) {
-            window.clearTimeout(safetyTimer);
+            this.clearSearchTimers();
             this.activeListener = null;
+            this.activeReject = null;
             const tokens = line.split(/\s+/);
             const bm = tokens[1] && tokens[1] !== '(none)' ? tokens[1] : null;
             resolve(bm);
@@ -346,23 +498,23 @@ class StockfishWorkerClient {
   }
 
   public resetNewGame(): Promise<void> {
-    return this.enqueue(async () => {
+    return this.enqueue(async (myGen) => {
+      if (myGen !== this.generation) return;
       await this.init();
+      if (myGen !== this.generation) return;
       this.post('ucinewgame');
-      await this.waitReady();
+      await this.waitReady(myGen);
     });
   }
 
   public terminate(): void {
-    try {
-      this.worker?.postMessage('quit');
-    } catch {
-      // Ignore
-    }
-    this.worker?.terminate();
-    this.worker = null;
+    this.generation += 1;
+    const rej = this.activeReject;
+    this.activeReject = null;
+    this.disposeWorkerOnly();
     this.readyPromise = null;
-    this.activeListener = null;
+    this.queue = Promise.resolve();
+    rej?.(new Error('WORKER_TERMINATED'));
   }
 }
 
@@ -375,6 +527,14 @@ class StockfishWorkerClient {
 class StockfishService {
   private analyzer = new StockfishWorkerClient();
   private opponent = new StockfishWorkerClient();
+
+  public getVariant(): EngineVariant {
+    return this.analyzer.getVariant();
+  }
+
+  public hasBooted(): boolean {
+    return this.analyzer.hasActiveWorker();
+  }
 
   public async ensureReady(variant: EngineVariant = 'sf19-nnue'): Promise<{
     activeVariant: EngineVariant;

@@ -200,6 +200,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [dragFrom, setDragFrom] = useState<Square | null>(null);
+  const touchDragRef = useRef<{
+    pointerId: number;
+    from: Square;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: Square;
     to: Square;
@@ -231,18 +238,25 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
   }, [interactive, allowPremove]);
 
-  // Cancel queued premove on Escape key
+  // Cancel queued premove or promotion chooser on Escape key (only when no modal dialog is open)
   useEffect(() => {
-    if (!queuedPremove || !onQueuePremove) return;
+    if (!queuedPremove && !pendingPromotion) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('[role="dialog"]')) return;
+      if (pendingPromotion) {
+        setPendingPromotion(null);
+        setSelectedSquare(null);
+        return;
+      }
+      if (queuedPremove && onQueuePremove) {
         onQueuePremove(null);
         setSelectedSquare(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [queuedPremove, onQueuePremove]);
+  }, [queuedPremove, onQueuePremove, pendingPromotion]);
 
   const palette = BOARD_THEMES[theme];
 
@@ -622,6 +636,59 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 {piece && (
                   <div
                     draggable={isDraggable}
+                    onPointerDown={(e) => {
+                      if ((e.pointerType !== 'touch' && e.pointerType !== 'pen') || !isDraggable) {
+                        return;
+                      }
+                      touchDragRef.current = {
+                        pointerId: e.pointerId,
+                        from: sq,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        moved: false,
+                      };
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // Ignore
+                      }
+                    }}
+                    onPointerMove={(e) => {
+                      const td = touchDragRef.current;
+                      if (!td || td.pointerId !== e.pointerId) return;
+                      if (!td.moved) {
+                        const dx = e.clientX - td.startX;
+                        const dy = e.clientY - td.startY;
+                        if (dx * dx + dy * dy >= 64) {
+                          td.moved = true;
+                          setDragFrom(td.from);
+                          setSelectedSquare(td.from);
+                        }
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      const td = touchDragRef.current;
+                      if (!td || td.pointerId !== e.pointerId) return;
+                      touchDragRef.current = null;
+                      try {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      } catch {
+                        // Ignore
+                      }
+                      if (td.moved) {
+                        const targetSq = pointToSquare(e.clientX, e.clientY);
+                        setDragFrom(null);
+                        if (targetSq && targetSq !== td.from) {
+                          attemptMove(td.from, targetSq);
+                        }
+                      }
+                    }}
+                    onPointerCancel={(e) => {
+                      const td = touchDragRef.current;
+                      if (!td || td.pointerId !== e.pointerId) return;
+                      touchDragRef.current = null;
+                      setDragFrom(null);
+                    }}
                     onDragStart={(e) => {
                       if (!isDraggable) {
                         e.preventDefault();
@@ -634,7 +701,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     }}
                     onDragEnd={() => setDragFrom(null)}
                     className={`w-[88%] h-[88%] z-10 flex items-center justify-center transition-transform duration-100 ${
-                      isDraggable ? 'hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing' : ''
+                      isDraggable ? 'hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing touch-none' : ''
                     }`}
                   >
                     <ChessPieceSvg type={piece.type} color={piece.color} className="w-full h-full drop-shadow-sm" />

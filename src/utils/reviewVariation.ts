@@ -193,7 +193,7 @@ export function applyVariationMove(params: {
       wasInCheckBefore,
       legalMoveCount,
       isCheckmate: chess.isCheckmate(),
-      isDrawAfter: chess.isDraw(),
+      isDrawAfter: chess.isStalemate() || chess.isInsufficientMaterial(),
       captured: moved.captured !== undefined,
       previousMoveToSquare,
       analyzed: false,
@@ -301,7 +301,7 @@ export function applyVariationMove(params: {
     wasInCheckBefore,
     legalMoveCount,
     isCheckmate: chess.isCheckmate(),
-    isDrawAfter: chess.isDraw(),
+    isDrawAfter: chess.isStalemate() || chess.isInsufficientMaterial(),
     captured: moved.captured !== undefined,
     previousMoveToSquare: currentStep.to,
     analyzed: false,
@@ -387,6 +387,7 @@ export function finalizeVariationStepAnalysis(params: {
     evalBefore,
     evalAfter,
     bestMoveSan: beforeAnalysis.bestMoveSan,
+    isStandardStart,
   });
 
   const { isSacrifice, isObviousRecapture } = detectMoveSacrificeAndRecapture({

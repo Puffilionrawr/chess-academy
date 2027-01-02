@@ -319,6 +319,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   const [sfProgress, setSfProgress] = useState<StockfishScanProgress | null>(null);
   const [sfError, setSfError] = useState<string | null>(null);
   const sfAbortRef = useRef<AbortController | null>(null);
+  const scoutAbortRef = useRef<AbortController | null>(null);
 
   // Copy feedback
   const [copiedMd, setCopiedMd] = useState(false);
@@ -329,6 +330,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
   useEffect(() => {
     return () => {
       sfAbortRef.current?.abort();
+      scoutAbortRef.current?.abort();
     };
   }, []);
 
@@ -383,9 +385,13 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         setQuery(inputOverride);
       }
 
-      // Abort any ongoing Stockfish scan
+      // Abort any ongoing Stockfish scan and prior scouting request
       sfAbortRef.current?.abort();
       sfAbortRef.current = null;
+      scoutAbortRef.current?.abort();
+      const scoutController = new AbortController();
+      scoutAbortRef.current = scoutController;
+
       setSfScanning(false);
       setSfProgress(null);
       setSfScan(null);
@@ -398,20 +404,23 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
       setLoadingStage('Memvalidasi tautan / username Chess.com...');
       setError(null);
       setAiAnalysis(null);
+      setAiLoading(false);
       setAiError(null);
+      setAiModelUsed(null);
       setAvatarFailed(false);
       setReviewingGame(null);
 
       try {
         const fetched = await fetchChessComScoutingReport(targetInput, {
           forceRefresh,
+          signal: scoutController.signal,
           onProgress: (stage) => {
             if (activeRunIdRef.current === runId) {
               setLoadingStage(stage);
             }
           },
         });
-        if (activeRunIdRef.current !== runId) return;
+        if (activeRunIdRef.current !== runId || scoutController.signal.aborted) return;
 
         setReport(fetched);
         setRecentUsers(loadRecentScoutedUsernames());
@@ -437,7 +446,12 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
           void runGeminiAnalysis(fetched, runId, null);
         }
       } catch (err) {
-        if (activeRunIdRef.current !== runId) return;
+        if (
+          activeRunIdRef.current !== runId ||
+          (err instanceof Error && err.message === 'SCOUT_ABORTED')
+        ) {
+          return;
+        }
         setLoading(false);
         setError(
           err instanceof Error
@@ -455,6 +469,8 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
     sfAbortRef.current?.abort();
     const controller = new AbortController();
     sfAbortRef.current = controller;
+    const runId = activeRunIdRef.current;
+    const hadPreviousScan = Boolean(sfScan);
 
     setSfScanning(true);
     setSfError(null);
@@ -465,13 +481,22 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         games: report.last30Days.games,
         maxGames: 5,
         signal: controller.signal,
-        onProgress: (p) => setSfProgress(p),
+        onProgress: (p) => {
+          if (activeRunIdRef.current === runId && sfAbortRef.current === controller) {
+            setSfProgress(p);
+          }
+        },
       });
+      if (activeRunIdRef.current !== runId || sfAbortRef.current !== controller) return;
       setSfScan(result);
     } catch (err) {
-      if (err instanceof Error && err.message === 'SCAN_ABORTED') {
+      if (activeRunIdRef.current !== runId || sfAbortRef.current !== controller) return;
+      if (
+        err instanceof Error &&
+        (err.message === 'SCAN_ABORTED' || err.message === 'SEARCH_ABORTED')
+      ) {
         setSfError(
-          sfScan
+          hadPreviousScan
             ? 'Scan ulang dibatalkan. Menampilkan hasil scan sebelumnya.'
             : 'Scan Stockfish dibatalkan.'
         );
@@ -481,9 +506,11 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
         );
       }
     } finally {
-      setSfScanning(false);
-      setSfProgress(null);
-      sfAbortRef.current = null;
+      if (sfAbortRef.current === controller) {
+        setSfScanning(false);
+        setSfProgress(null);
+        sfAbortRef.current = null;
+      }
     }
   };
 
@@ -664,7 +691,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
               Scouting Lawan Chess.com
             </div>
             <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5">
-              Identifikasi Profil, Tren 30 Hari, Repertoar & Kelemahan Pemain
+              Identifikasi Profil, Tren 150 Game, Repertoar, Kelemahan &amp; VS Cloning
             </h2>
             <p className="text-xs text-slate-400 mt-1">
               Masukkan username atau tautan profil Chess.com untuk mengekstrak data objektif dari PubAPI, analisis deterministik, dan laporan persiapan AI Gemini.
@@ -1441,6 +1468,7 @@ export const ScoutingView: React.FC<ScoutingViewProps> = ({
                 {/* Rating Trend Chart */}
                 {activeTrend && (
                   <RatingTrendChart
+                    key={`${report.profile.username}-${selectedTrendMode}`}
                     trend={activeTrend}
                     onReviewGame={handleOpenGameReviewById}
                   />

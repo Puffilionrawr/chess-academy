@@ -1,16 +1,23 @@
-import { GoogleGenAI } from '@google/genai';
 import type { EngineAnalysis, GeminiModelId, MoveRecord, TokenUsageDelta } from '../types/chess';
 import type {
   ChessComTimeClass,
   ScoutingReport,
   StockfishPhaseScanResult,
 } from '../types/scouting';
-import {
-  TIME_CLASS_LABELS,
-  classifyChessComAccountStatus,
-} from './chessComScouting';
 import { CLASSIFICATION_META, PIECE_NAMES_ID, formatEngineScore } from '../utils/chessHelpers';
 import { recordGeminiUsage } from '../utils/storage';
+
+async function createGeminiClient(apiKey: string) {
+  const { GoogleGenAI } = await import('@google/genai');
+  return new GoogleGenAI({ apiKey });
+}
+
+const SCOUTING_TIME_CLASS_LABELS: Record<ChessComTimeClass, string> = {
+  rapid: 'Rapid',
+  blitz: 'Blitz',
+  bullet: 'Bullet',
+  daily: 'Daily',
+};
 
 const COACH_SYSTEM_INSTRUCTION = `Kamu adalah pelatih catur tingkat Grandmaster yang mengajar pemain Indonesia secara lugas, kritis, presisi, dan terstruktur.
 
@@ -108,7 +115,7 @@ export async function explainMoveWithGemini(params: {
   }
 
   try {
-    const client = new GoogleGenAI({ apiKey: trimmedKey });
+    const client = await createGeminiClient(trimmedKey);
     const interaction = await client.interactions.create({
       model,
       system_instruction: COACH_SYSTEM_INSTRUCTION,
@@ -180,7 +187,7 @@ PERTANYAAN PEMAIN:
 Jawab pertanyaan pemain secara langsung, edukatif, dan terikat ketat pada data garis Stockfish di atas (maksimal 1-2 paragraf singkat atau poin ringkas). Jangan mengarang variasi yang bertentangan dengan data Stockfish.`;
 
   try {
-    const client = new GoogleGenAI({ apiKey: trimmedKey });
+    const client = await createGeminiClient(trimmedKey);
     const interaction = await client.interactions.create({
       model,
       system_instruction: COACH_SYSTEM_INSTRUCTION,
@@ -215,7 +222,7 @@ export async function testGeminiConnection(
     return { ok: false, message: 'Masukkan API key terlebih dahulu.' };
   }
   try {
-    const client = new GoogleGenAI({ apiKey: trimmedKey });
+    const client = await createGeminiClient(trimmedKey);
     const interaction = await client.interactions.create({
       model,
       input: 'Balas tepat satu kata: SIAP',
@@ -250,17 +257,18 @@ ATURAN ANTI-HALUSINASI (WAJIB DIPATUHI):
    ### Rencana Persiapan Pembukaan
    ### Strategi Praktis di Papan`;
 
-function buildScoutingFactPrompt(
+async function buildScoutingFactPrompt(
   report: ScoutingReport,
   stockfishScan?: StockfishPhaseScanResult | null
-): string {
+): Promise<string> {
+  const { classifyChessComAccountStatus } = await import('./chessComScouting');
   const { profile, allTimeStats, last30Days, weaknesses } = report;
 
   const ratingsLines = (['rapid', 'blitz', 'bullet', 'daily'] as ChessComTimeClass[])
     .filter((tc) => Boolean(allTimeStats[tc]))
     .map((tc) => {
       const s = allTimeStats[tc]!;
-      return `- ${TIME_CLASS_LABELS[tc]}: saat ini ${s.currentRating}, puncak ${s.bestRating ?? '-'}, rekor ${s.win}M-${s.draw}S-${s.loss}K (${s.winRate}% WR)`;
+      return `- ${SCOUTING_TIME_CLASS_LABELS[tc]}: saat ini ${s.currentRating}, puncak ${s.bestRating ?? '-'}, rekor ${s.win}M-${s.draw}S-${s.loss}K (${s.winRate}% WR)`;
     })
     .join('\n');
 
@@ -269,7 +277,7 @@ function buildScoutingFactPrompt(
     .map((tc) => {
       const t = last30Days.trendsByTimeClass[tc]!;
       const delta = t.ratingDelta >= 0 ? `+${t.ratingDelta}` : `${t.ratingDelta}`;
-      return `- ${TIME_CLASS_LABELS[tc]}: ${t.gamesCount} game (${t.wins}M-${t.draws}S-${t.losses}K, ${t.winRate}% WR), rating ${t.startRating} -> ${t.endRating} (${delta}), rentang ${t.lowRating}-${t.peakRating}`;
+      return `- ${SCOUTING_TIME_CLASS_LABELS[tc]}: ${t.gamesCount} game (${t.wins}M-${t.draws}S-${t.losses}K, ${t.winRate}% WR), rating ${t.startRating} -> ${t.endRating} (${delta}), rentang ${t.lowRating}-${t.peakRating}`;
     })
     .join('\n');
 
@@ -355,11 +363,12 @@ export async function analyzeScoutingWithGemini(params: {
   }
 
   try {
-    const client = new GoogleGenAI({ apiKey: trimmedKey });
+    const client = await createGeminiClient(trimmedKey);
+    const scoutingInput = await buildScoutingFactPrompt(report, stockfishScan);
     const interaction = await client.interactions.create({
       model,
       system_instruction: SCOUTING_SYSTEM_INSTRUCTION,
-      input: buildScoutingFactPrompt(report, stockfishScan),
+      input: scoutingInput,
       store: false,
       generation_config: {
         thinking_level: getThinkingLevel(model),

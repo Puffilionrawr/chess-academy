@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 export interface ConfirmDialogProps {
@@ -22,13 +22,27 @@ export const ConfirmModal: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const titleId = useId();
+  const descId = useId();
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    const prevFocus = document.activeElement as HTMLElement | null;
+    cancelBtnRef.current?.focus();
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      prevFocus?.focus?.();
+    };
   }, [open, onCancel]);
 
   if (!open) return null;
@@ -37,10 +51,14 @@ export const ConfirmModal: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-modal-title"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
     >
       <div className="ui-surface-solid border rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
@@ -54,7 +72,7 @@ export const ConfirmModal: React.FC<ConfirmDialogProps> = ({
             >
               <AlertTriangle className="w-4 h-4" />
             </div>
-            <h3 id="confirm-modal-title" className="text-base font-bold text-white">
+            <h3 id={titleId} className="text-base font-bold text-white">
               {title}
             </h3>
           </div>
@@ -69,11 +87,14 @@ export const ConfirmModal: React.FC<ConfirmDialogProps> = ({
         </div>
 
         <div className="px-5 py-4">
-          <p className="text-sm text-slate-300 leading-relaxed">{message}</p>
+          <p id={descId} className="text-sm text-slate-300 leading-relaxed">
+            {message}
+          </p>
         </div>
 
         <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-end gap-2 ui-surface-deep">
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={onCancel}
             className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"

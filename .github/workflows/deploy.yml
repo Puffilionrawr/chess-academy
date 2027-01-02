@@ -30,8 +30,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify curriculum, FIDE draw rules, classifier & scouting
-        run: npm run verify:curriculum && npm run verify:fide && npm run verify:classifier && npm run verify:scouting
+      - name: Verify curriculum, FIDE draw rules, classifier, scouting, editor, material & variations
+        run: npm run verify:curriculum && npm run verify:fide && npm run verify:classifier && npm run verify:scouting && npm run verify:editor && npm run verify:material && npm run verify:variation
 
       - name: Build production bundle
         run: npm run build

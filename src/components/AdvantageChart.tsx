@@ -23,6 +23,7 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const activePointerIdRef = useRef<number | null>(null);
   const lastScrubPlyRef = useRef<number>(selectedPly);
 
   if (moves.length === 0) {
@@ -40,8 +41,12 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   const innerW = width - padX * 2;
   const innerH = height - padY * 2;
 
+  const initialWhitePct = moves[0]?.evalBefore
+    ? scoreToWhiteWinPct(moves[0].evalBefore)
+    : 50;
+
   const points = [
-    { ply: 0, whitePct: 50, record: null as MoveRecord | null },
+    { ply: 0, whitePct: initialWhitePct, record: null as MoveRecord | null },
     ...moves.map((m) => ({
       ply: m.ply,
       whitePct: scoreToWhiteWinPct(m.evalAfter),
@@ -55,9 +60,9 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
 
   const clientXToPly = (clientX: number): number => {
     const svg = svgRef.current;
-    if (!svg) return selectedPly;
+    if (!svg) return lastScrubPlyRef.current;
     const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0) return selectedPly;
+    if (rect.width <= 0) return lastScrubPlyRef.current;
     const svgX = ((clientX - rect.left) / rect.width) * width;
     const ratio = (svgX - padX) / innerW;
     const clamped = Math.max(0, Math.min(1, ratio));
@@ -65,7 +70,8 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || activePointerIdRef.current !== null) return;
+    activePointerIdRef.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -78,7 +84,7 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!isDragging) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
     const ply = clientXToPly(e.clientX);
     if (ply !== lastScrubPlyRef.current) {
       lastScrubPlyRef.current = ply;
@@ -86,8 +92,9 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
     }
   };
 
-  const finishScrub = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!isDragging) return;
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -100,6 +107,21 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
     onScrubEnd?.(finalPly);
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    setIsDragging(false);
+    // Commit last valid scrub position without reading unreliable e.clientX === 0 on touch cancel
+    const committedPly = lastScrubPlyRef.current;
+    onSelectPly(committedPly);
+    onScrubEnd?.(committedPly);
+  };
+
   const linePath = points
     .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(pt.ply).toFixed(1)} ${toY(pt.whitePct).toFixed(1)}`)
     .join(' ');
@@ -110,6 +132,8 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
   const activePoint = points[Math.min(Math.max(0, selectedPly), maxPly)];
   const activeMoveLabel = activePoint?.record
     ? `${activePoint.record.moveNumber}${activePoint.record.color === 'w' ? '.' : '...'} ${activePoint.record.san} (${formatEngineScore(activePoint.record.evalAfter)})`
+    : moves[0]?.evalBefore
+    ? `Posisi Awal (${formatEngineScore(moves[0].evalBefore)})`
     : 'Posisi Awal (0.0)';
 
   return (
@@ -123,10 +147,11 @@ export const AdvantageChart: React.FC<AdvantageChartProps> = ({
       <svg
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={finishScrub}
-        onPointerCancel={finishScrub}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         className={`w-full h-28 overflow-visible touch-none ${
           isDragging ? 'cursor-grabbing' : 'cursor-ew-resize'
         }`}

@@ -147,12 +147,19 @@ export function findHangingPieces(chess: Chess, ownerColor: PieceColor): Hanging
       if (attackers.length === 0) continue;
 
       const defenders = getAttackers(chess, sq, ownerColor);
-      const lowestAttackerVal = PIECE_VALUES[attackers[0]];
+      const isUndefended = defenders.length === 0;
+      // A king cannot legally capture a defended piece, and PIECE_VALUES.k === 0 must not shadow cheaper attackers
+      const effectiveAttackers = isUndefended
+        ? attackers
+        : attackers.filter((p) => p !== 'k');
+      if (!isUndefended && effectiveAttackers.length === 0) continue;
+
+      const lowestAttackerVal =
+        effectiveAttackers.length > 0 ? PIECE_VALUES[effectiveAttackers[0]] : 0;
       const pieceVal = PIECE_VALUES[piece.type];
 
-      const isUndefended = defenders.length === 0;
       const isAttackedByCheaper = lowestAttackerVal > 0 && lowestAttackerVal < pieceVal;
-      const isOutnumbered = attackers.length > defenders.length && pieceVal >= 3;
+      const isOutnumbered = effectiveAttackers.length > defenders.length && pieceVal >= 3;
 
       if (isUndefended || isAttackedByCheaper || isOutnumbered) {
         hanging.push({
@@ -255,6 +262,7 @@ export function extractTacticalFacts(params: {
   evalBefore: EngineScore;
   evalAfter: EngineScore;
   bestMoveSan: string | null;
+  isStandardStart?: boolean;
 }): TacticalFacts {
   const {
     fenBefore,
@@ -268,6 +276,7 @@ export function extractTacticalFacts(params: {
     evalBefore,
     evalAfter,
     bestMoveSan,
+    isStandardStart = true,
   } = params;
 
   const beforeChess = new Chess(fenBefore);
@@ -287,7 +296,7 @@ export function extractTacticalFacts(params: {
   const isPromotion = moveSan.includes('=');
 
   const gamePhase = detectGamePhase(afterChess, ply);
-  const opening = detectOpening(sanHistoryIncludingCurrent, fenAfter);
+  const opening = isStandardStart ? detectOpening(sanHistoryIncludingCurrent, fenAfter) : null;
 
   const playerHangingPiecesAfter = findHangingPieces(afterChess, movingColor);
   const opponentHangingPiecesAfter = findHangingPieces(afterChess, opponent);

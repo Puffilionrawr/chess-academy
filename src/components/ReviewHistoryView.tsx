@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Award, BookOpen, Calendar, PlayCircle, Trash2, TrendingUp } from 'lucide-react';
-import { ACADEMY_LESSONS } from '../data/curriculum';
+import { TOTAL_ACADEMY_DRILLS, TOTAL_ACADEMY_LESSONS } from '../data/curriculumMeta';
 import type { SavedGameSummary } from '../types/chess';
 import type { AcademyProgress } from '../utils/storage';
 import { ConfirmModal } from './ConfirmModal';
@@ -36,12 +36,12 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
       ? Math.round((games.reduce((s, g) => s + g.playerAccuracy, 0) / games.length) * 10) / 10
       : 0;
 
-  const totalBlunders = games.reduce((s, g) => s + (g.counts.blunder ?? 0), 0);
+  const totalBlunders = games.reduce((s, g) => s + (g.counts?.blunder ?? 0), 0);
   const totalHighlights = games.reduce(
-    (s, g) => s + (g.counts.best ?? 0) + (g.counts.great ?? 0) + (g.counts.brilliant ?? 0),
+    (s, g) => s + (g.counts?.best ?? 0) + (g.counts?.great ?? 0) + (g.counts?.brilliant ?? 0),
     0
   );
-  const totalDrills = ACADEMY_LESSONS.reduce((s, l) => s + l.drills.length, 0);
+  const totalDrills = TOTAL_ACADEMY_DRILLS;
 
   return (
     <div className="space-y-6">
@@ -78,7 +78,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
             {academyProgress.solvedDrillIds.length}/{totalDrills}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            {academyProgress.completedLessonIds.length}/{ACADEMY_LESSONS.length} modul selesai
+            {academyProgress.completedLessonIds.length}/{TOTAL_ACADEMY_LESSONS} modul selesai
           </div>
         </div>
 
@@ -126,13 +126,19 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
         ) : (
           <div className="divide-y divide-slate-800">
             {games.map((game) => {
-              const resBadge = RESULT_BADGES[game.result];
-              const dateLabel = new Date(game.dateIso).toLocaleString('id-ID', {
-                day: '2-digit',
-                month: 'short',
-                hour: '2-digit',
-                minute: '2-digit',
-              });
+              const resBadge = RESULT_BADGES[game.result] ?? RESULT_BADGES.unfinished;
+              const parsedDate = new Date(game.dateIso);
+              const dateLabel = Number.isNaN(parsedDate.getTime())
+                ? '-'
+                : parsedDate.toLocaleString('id-ID', {
+                    day: '2-digit',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+              const opponentTitle = game.difficultyName.startsWith('VS Cloning')
+                ? `${game.difficultyName} (~${game.difficultyElo})`
+                : `vs Stockfish ${game.difficultyName} (${game.difficultyElo})`;
 
               return (
                 <div
@@ -144,9 +150,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
                       <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${resBadge.cls}`}>
                         {resBadge.label}
                       </span>
-                      <span className="text-sm font-bold text-white">
-                        vs Stockfish {game.difficultyName} ({game.difficultyElo})
-                      </span>
+                      <span className="text-sm font-bold text-white">{opponentTitle}</span>
                       <span className="text-xs text-slate-400">
                         ({game.playerColor === 'w' ? 'Kamu Putih' : 'Kamu Hitam'})
                       </span>
@@ -167,16 +171,16 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
                       <span className="text-accent font-bold">{game.playerAccuracy}%</span>
                       <span className="text-slate-600">|</span>
                       <span className="text-rose-400" title="Blunder">
-                        ?? {game.counts.blunder ?? 0}
+                        ?? {game.counts?.blunder ?? 0}
                       </span>
                       <span className="text-rose-300" title="Peluang Terlewat (Miss)">
-                        ✕ {game.counts.miss ?? 0}
+                        ✕ {game.counts?.miss ?? 0}
                       </span>
                       <span className="text-orange-400" title="Kesalahan">
-                        ? {game.counts.mistake ?? 0}
+                        ? {game.counts?.mistake ?? 0}
                       </span>
                       <span className="text-yellow-300" title="Kurang Akurat">
-                        ?! {game.counts.inaccuracy ?? 0}
+                        ?! {game.counts?.inaccuracy ?? 0}
                       </span>
                     </div>
 
@@ -193,6 +197,7 @@ export const ReviewHistoryView: React.FC<ReviewHistoryViewProps> = ({
                       onClick={() => setPendingDelete(game)}
                       className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/20 text-slate-400 hover:text-rose-400 transition-colors"
                       title="Hapus riwayat"
+                      aria-label={`Hapus riwayat partai ${opponentTitle}`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

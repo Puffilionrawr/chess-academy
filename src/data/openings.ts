@@ -527,9 +527,20 @@ interface TrieNode {
   subtreeCount: number;
 }
 
+interface SearchableEcoEntry {
+  entry: OpeningEntry;
+  ecoLow: string;
+  nameLow: string;
+  idLow: string;
+  combined: string;
+  plyLen: number;
+  isCurated: boolean;
+}
+
 interface EcoBookIndex {
   root: TrieNode;
   allEntries: OpeningEntry[];
+  searchableEntries: SearchableEcoEntry[];
   positionHashes: Set<string>;
   terminalFenMap: Map<string, OpeningEntry>;
   curatedByMoves: Map<string, OpeningEntry>;
@@ -560,7 +571,6 @@ function insertIntoTrie(root: TrieNode, entry: OpeningEntry, preferOverwrite: bo
 }
 
 function findCuratedAncestorIdea(
-  root: TrieNode,
   tokens: string[],
   curatedByMoves: Map<string, OpeningEntry>
 ): string | null {
@@ -573,7 +583,6 @@ function findCuratedAncestorIdea(
       bestIdea = hit.idea;
     }
   }
-  void root;
   return bestIdea;
 }
 
@@ -588,6 +597,7 @@ function getEcoIndex(): EcoBookIndex {
 
   const rawLines = ecoBookRaw.entriesTsv.split('\n');
   const allEntries: OpeningEntry[] = [];
+  const insertedMoves = new Set<string>();
 
   for (const line of rawLines) {
     if (!line) continue;
@@ -600,7 +610,7 @@ function getEcoIndex(): EcoBookIndex {
       entry = curatedExact;
     } else {
       const tokens = moves.split(' ');
-      const ancestorIdea = findCuratedAncestorIdea(root, tokens, curatedByMoves);
+      const ancestorIdea = findCuratedAncestorIdea(tokens, curatedByMoves);
       entry = {
         eco,
         name,
@@ -611,13 +621,32 @@ function getEcoIndex(): EcoBookIndex {
     }
 
     allEntries.push(entry);
+    insertedMoves.add(moves);
     insertIntoTrie(root, entry, false);
   }
 
-  // Ensure every curated Indonesian entry is always present & takes priority on exact move match
+  // Insert curated entries not already present in TSV without double-counting subtreeCount
   for (const curated of OPENING_BOOK) {
-    insertIntoTrie(root, curated, true);
+    if (!insertedMoves.has(curated.moves)) {
+      insertIntoTrie(root, curated, true);
+    }
   }
+
+  const searchableEntries: SearchableEcoEntry[] = allEntries.map((entry) => {
+    const ecoLow = entry.eco.toLowerCase();
+    const nameLow = entry.name.toLowerCase();
+    const idLow = entry.indonesianName.toLowerCase();
+    const movesLow = entry.moves.toLowerCase();
+    return {
+      entry,
+      ecoLow,
+      nameLow,
+      idLow,
+      combined: `${ecoLow} ${nameLow} ${idLow} ${movesLow}`,
+      plyLen: entry.moves.split(' ').length,
+      isCurated: curatedByMoves.has(entry.moves),
+    };
+  });
 
   const positionHashes = new Set<string>();
   const terminalFenMap = new Map<string, OpeningEntry>();
@@ -647,6 +676,7 @@ function getEcoIndex(): EcoBookIndex {
   cachedIndex = {
     root,
     allEntries,
+    searchableEntries,
     positionHashes,
     terminalFenMap,
     curatedByMoves,
@@ -767,22 +797,15 @@ export function searchEcoOpenings(
 
   const scored: Array<{ entry: OpeningEntry; score: number }> = [];
 
-  for (const entry of idx.allEntries) {
+  for (const item of idx.searchableEntries) {
+    const { entry, ecoLow, nameLow, idLow, combined, plyLen, isCurated } = item;
     if (volume !== 'all' && !entry.eco.startsWith(volume)) continue;
 
     if (tokens.length === 0) {
       // When browsing by volume without a search term, prioritize curated & shorter canonical entries
-      const isCurated = idx.curatedByMoves.has(entry.moves) ? 100 : 0;
-      const plyLen = entry.moves.split(' ').length;
-      scored.push({ entry, score: isCurated - plyLen });
+      scored.push({ entry, score: (isCurated ? 100 : 0) - plyLen });
       continue;
     }
-
-    const ecoLow = entry.eco.toLowerCase();
-    const nameLow = entry.name.toLowerCase();
-    const idLow = entry.indonesianName.toLowerCase();
-    const movesLow = entry.moves.toLowerCase();
-    const combined = `${ecoLow} ${nameLow} ${idLow} ${movesLow}`;
 
     let allMatch = true;
     for (const tok of tokens) {
@@ -797,9 +820,8 @@ export function searchEcoOpenings(
     if (ecoLow === q) score += 200;
     else if (ecoLow.startsWith(q)) score += 120;
     if (nameLow.startsWith(q) || idLow.startsWith(q)) score += 90;
-    if (idx.curatedByMoves.has(entry.moves)) score += 45;
+    if (isCurated) score += 45;
     // Prefer cleaner canonical depth (4-10 plies) over ultra-obscure 1-move or 20-ply lines
-    const plyLen = entry.moves.split(' ').length;
     score -= Math.abs(plyLen - 6) * 1.5;
 
     scored.push({ entry, score });

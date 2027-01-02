@@ -40,10 +40,36 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+function stripNestedVariations(text: string): string {
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth === 0) out += ch;
+  }
+  return out;
+}
+
+function extractFenHeaderFromPgn(pgn: string): string | null {
+  const m = pgn.match(/^\s*\[FEN\s+"((?:\\.|[^"\\])*)"\]\s*$/im);
+  return m ? m[1].trim() : null;
+}
+
 function extractMoveTokensFromPgn(pgn: string): string[] {
-  const withoutHeaders = pgn.replace(/^\[[^\]]*\]\s*$/gm, ' ');
-  const withoutComments = withoutHeaders.replace(/\{[^}]*\}/g, ' ').replace(/\([^)]*\)/g, ' ');
-  const cleaned = withoutComments
+  // Properly strip quoted PGN headers even when values contain brackets like [Event "Blitz [U1600]"]
+  const withoutHeaders = pgn.replace(/^\s*\[[A-Za-z0-9_]+\s+"(?:\\.|[^"\\])*"\]\s*$/gm, ' ');
+  const withoutLineComments = withoutHeaders.replace(/;[^\r\n]*/g, ' ');
+  const withoutBraceComments = withoutLineComments.replace(/\{[^}]*\}/g, ' ');
+  const withoutVariations = stripNestedVariations(withoutBraceComments);
+  const cleaned = withoutVariations
     .replace(/\d+\.{1,3}/g, ' ')
     .replace(/\b(?:1-0|0-1|1\/2-1\/2|\*)\b/g, ' ')
     .replace(/[?!]+/g, '');
@@ -197,11 +223,15 @@ export function extractPlayerCloningProfile(params: {
     if (tokens.length === 0) continue;
     pgnParsedGames += 1;
 
+    const customFenHeader = extractFenHeaderFromPgn(pgn);
+    const startsAsBlack =
+      customFenHeader !== null && customFenHeader.split(/\s+/)[1] === 'b';
+
     // 1. Fast token scan across the entire game for quantitative style traits
     let playerCastled = false;
     for (let plyIdx = 0; plyIdx < tokens.length; plyIdx++) {
       const san = tokens[plyIdx];
-      const isWhiteMove = plyIdx % 2 === 0;
+      const isWhiteMove = startsAsBlack ? plyIdx % 2 === 1 : plyIdx % 2 === 0;
       const isTargetMove = (g.playerColor === 'w') === isWhiteMove;
       if (!isTargetMove) continue;
 
@@ -220,12 +250,14 @@ export function extractPlayerCloningProfile(params: {
       }
 
       // Proxy for early queen trade tendency: queen captures before move 20
-      if (plyIdx < 40 && san.startsWith('Qx')) {
+      if (plyIdx < 40 && /^Q[a-h1-8]?x/.test(san)) {
         earlyQueenCaptures += 1;
       }
     }
 
     // 2. Replay first MAX_BOOK_PLIES in chess.js for exact FEN-keyed Personal Opening Book
+    // Skip custom-FEN/thematic games so non-standard start positions never pollute the opening book
+    if (customFenHeader) continue;
     try {
       const replay = new Chess();
       const targetBook = g.playerColor === 'w' ? whiteRaw : blackRaw;
@@ -495,30 +527,46 @@ export function selectStyledCandidateMove(params: {
   rng?: () => number;
 }): CloningMoveDecision | null {
   const { fen, botColor, candidates, profile, ply, rng = Math.random } = params;
-  const validLines = candidates.filter((l) => l.pvUci.length > 0 && l.pvUci[0].length >= 4);
+  // Deduplicate MultiPV candidates by UCI (movetime cutoffs can occasionally repeat pvUci[0] across depths)
+  const seenUci = new Set<string>();
+  const validLines: EngineLine[] = [];
+  for (const l of candidates) {
+    const first = l.pvUci[0];
+    if (!first || first.length < 4 || seenUci.has(first)) continue;
+    seenUci.add(first);
+    validLines.push(l);
+  }
   if (validLines.length === 0) return null;
 
-  const chess = new Chess(fen);
+  let chess: Chess;
+  try {
+    chess = new Chess(fen);
+  } catch {
+    return null;
+  }
+
   const opponentColor: PieceColor = botColor === 'w' ? 'b' : 'w';
   const oppKingSq = findKingSquare(chess, opponentColor);
   const bestLine = validLines[0];
   const bestCp = scoreToSideCp(bestLine.score, botColor);
-  const bestAvoidsGettingMated = !(
-    bestLine.score.mate !== null &&
-    ((botColor === 'w' && bestLine.score.mate < 0) ||
-      (botColor === 'b' && bestLine.score.mate > 0))
-  );
+  const bestBotMate =
+    bestLine.score.mate === null
+      ? null
+      : botColor === 'w'
+      ? bestLine.score.mate
+      : -bestLine.score.mate;
+  const bestAvoidsGettingMated = !(bestBotMate !== null && bestBotMate < 0);
 
   // 1. Calibrate acceptable centipawn loss & temperature from targetElo + avgAccuracy + phase weakness
   const elo = clamp(profile.targetElo || 1200, 500, 2900);
-  // Smooth Elo curve: ~155cp at 800 Elo -> ~75cp at 1300 -> ~35cp at 1800 -> ~10cp at 2400
-  let maxCpLoss = Math.round(clamp(235 - (elo - 600) * 0.125, 10, 220));
-  let temperature = clamp(70 - (elo - 600) * 0.036, 4, 68);
+  // Calibrated Elo error budget: ~172cp @ 800 Elo -> ~115cp @ 1300 -> ~57cp @ 1800 -> ~12cp @ 2400
+  let maxCpLoss = Math.round(clamp(195 - (elo - 600) * 0.115, 10, 185));
+  let temperature = clamp(65 - (elo - 600) * 0.034, 4, 62);
 
   if (profile.avgAccuracy !== null) {
     // Players with lower/higher observed accuracy nudge the error budget slightly
-    const accFactor = clamp((84 - profile.avgAccuracy) * 1.4, -20, 28);
-    maxCpLoss = Math.round(clamp(maxCpLoss + accFactor, 8, 250));
+    const accFactor = clamp((84 - profile.avgAccuracy) * 1.2, -18, 24);
+    maxCpLoss = Math.round(clamp(maxCpLoss + accFactor, 8, 210));
   }
 
   // Phase vulnerability scaling: reflect genuine scouting weaknesses in opening/endgame
@@ -555,13 +603,29 @@ export function selectStyledCandidateMove(params: {
     const uci = line.pvUci[0];
     const candCp = scoreToSideCp(line.score, botColor);
     const cpLoss = Math.max(0, bestCp - candCp);
+    const candBotMate =
+      line.score.mate === null ? null : botColor === 'w' ? line.score.mate : -line.score.mate;
 
-    // Guardrail: avoid allowing forced mate if best move doesn't allow forced mate (unless very low Elo)
-    const allowsForcedMate =
-      line.score.mate !== null &&
-      ((botColor === 'w' && line.score.mate < 0) ||
-        (botColor === 'b' && line.score.mate > 0));
+    // Guardrail 1: never skip an immediate Mate-in-1 when available
+    if (idx > 0 && bestBotMate === 1 && candBotMate !== 1) {
+      continue;
+    }
+
+    // Guardrail 2: avoid allowing forced mate if best move doesn't allow forced mate (for Elo >= 950)
+    const allowsForcedMate = candBotMate !== null && candBotMate < 0;
     if (idx > 0 && bestAvoidsGettingMated && allowsForcedMate && elo >= 950) {
+      continue;
+    }
+
+    // Guardrail 3: when already getting mated, never let style bonuses choose a faster mate-in-1 over delaying it
+    if (
+      idx > 0 &&
+      bestBotMate !== null &&
+      bestBotMate < -1 &&
+      candBotMate !== null &&
+      candBotMate < 0 &&
+      Math.abs(candBotMate) < Math.abs(bestBotMate)
+    ) {
       continue;
     }
 
@@ -609,11 +673,11 @@ export function selectStyledCandidateMove(params: {
       }
     }
 
-    // Castling preference
-    if (moved.san === 'O-O') {
+    // Castling preference (using chess.js flags so O-O+ / O-O# are handled accurately too)
+    if (moved.isKingsideCastle()) {
       if (profile.style.castlingTendency === 'kingside') styleBonus += 18;
       else if (profile.style.castlingTendency === 'delayed') styleBonus -= 16;
-    } else if (moved.san === 'O-O-O') {
+    } else if (moved.isQueensideCastle()) {
       if (profile.style.castlingTendency === 'queenside') styleBonus += 32;
       else if (profile.style.castlingTendency === 'mixed') styleBonus += 16;
       else if (profile.style.castlingTendency === 'delayed') styleBonus -= 10;
@@ -634,14 +698,7 @@ export function selectStyledCandidateMove(params: {
   }
 
   if (scored.length === 0) {
-    return {
-      uci: bestLine.pvUci[0],
-      san: bestLine.pvSan[0] ?? null,
-      source: 'style_engine',
-      badgeText: `Simulasi Gaya · ~${profile.targetElo}`,
-      detailText: `Dipilih oleh simulasi gaya ${profile.displayUsername} (${profile.style.archetypeLabel}).`,
-      candidateRank: 1,
-    };
+    return null;
   }
 
   // Softmax weighted selection over acceptable style-scored candidates

@@ -303,12 +303,13 @@ export function effectiveMoveAccuracyLoss(params: {
   winProbLoss: number;
   allowedMate?: boolean;
   missedMate?: boolean;
+  isExactBest?: boolean;
 }): number {
   const base = Math.max(0, params.winProbLoss);
-  if (params.allowedMate) {
+  if (params.allowedMate && !params.isExactBest) {
     return Math.max(base, 55);
   }
-  if (params.missedMate) {
+  if (params.missedMate && !params.isExactBest) {
     return Math.max(base, 25);
   }
   return base;
@@ -429,7 +430,15 @@ export function classifyMove(input: ClassifyMoveInput): MoveClassification {
     return 'great';
   }
 
-  if (isExactBest || winProbLoss <= 0.5) {
+  if (isExactBest) {
+    return 'best';
+  }
+
+  if (allowedMate) {
+    return 'blunder';
+  }
+
+  if (winProbLoss <= 0.5) {
     return 'best';
   }
 
@@ -439,10 +448,6 @@ export function classifyMove(input: ClassifyMoveInput): MoveClassification {
 
   if (winProbLoss <= 5.0) {
     return 'good';
-  }
-
-  if (allowedMate) {
-    return 'blunder';
   }
 
   // Miss (✕): had a clear winning chance (or forced mate) and threw away >= 14% EP,

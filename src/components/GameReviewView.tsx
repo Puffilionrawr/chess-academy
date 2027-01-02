@@ -56,6 +56,7 @@ import {
   PIECE_NAMES_ID,
   formatEngineScore,
 } from '../utils/chessHelpers';
+import { evaluateFideStatus } from '../utils/fideRules';
 import { computeMaterialSummary } from '../utils/material';
 import {
   type ActiveVariationPointer,
@@ -268,7 +269,10 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     setAnalysisError(null);
     setAnalyzedCount(0);
     setSyncNotice(null);
-    const localMoves: MoveRecord[] = [...parsed.provisionalMoves];
+    const localMoves: MoveRecord[] = parsed.provisionalMoves.map((m, idx) => ({
+      ...m,
+      aiCoach: movesRef.current[idx]?.aiCoach,
+    }));
     setMoves(localMoves);
 
     try {
@@ -321,7 +325,10 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       }
     } catch (err) {
       if (runNonceRef.current !== myNonce) return;
-      if (err instanceof Error && err.message === 'REVIEW_ABORTED') {
+      if (
+        err instanceof Error &&
+        (err.message === 'REVIEW_ABORTED' || err.message === 'SEARCH_ABORTED')
+      ) {
         setAnalysisAborted(true);
       } else {
         setAnalysisError(
@@ -339,6 +346,10 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   useEffect(() => {
     let active = true;
     abortRef.current?.abort();
+    runNonceRef.current += 1;
+    branchEvalNonceRef.current += 1;
+    bestHintNonceRef.current += 1;
+    parsedRef.current = null;
     setLoadingPgn(true);
     setPgnError(null);
     setAnalysisError(null);
@@ -346,6 +357,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     setAnalyzedCount(0);
     setAutoPlaying(false);
     setQaMessages([]);
+    setQaLoading(false);
     setBestHintAnalysis(null);
     setBestHintError(null);
     setBranchesByAnchor({});
@@ -394,6 +406,13 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     };
   }, [game.id, game.url, scoutedDisplayUsername]);
 
+  // Clear hint cache when Stockfish restarts / switches variants
+  useEffect(() => {
+    if (!engineReady) {
+      bestHintCacheRef.current.clear();
+    }
+  }, [engineReady]);
+
   // Auto-start progressive deep Stockfish review once PGN is parsed and engine is ready
   useEffect(() => {
     if (!loadingPgn && !pgnError && engineReady && parsedRef.current) {
@@ -404,9 +423,10 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     };
   }, [loadingPgn, pgnError, engineReady, startEngineAnalysis]);
 
-  // Keyboard navigation (Left / Right / Home / End / Escape to exit variation branch)
+  // Keyboard navigation (Left / Right / Home / End / Escape to exit variation branch; suppressed while modal open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -511,11 +531,34 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
   const displayedChessInfo = useMemo(() => {
     try {
       const c = new Chess(displayedFen);
-      return { turn: c.turn() as PieceColor, isGameOver: c.isGameOver() };
+      const isViewingFinalMainline = !activeBranch && viewPly === moves.length;
+      const prefixFens = activeBranch
+        ? [
+            startFen,
+            ...moves.slice(0, activeBranch.anchorPly).map((m) => m.fenAfter),
+            ...activeBranchSteps.slice(0, activeBranch.cursor).map((s) => s.fenAfter),
+          ]
+        : [startFen, ...moves.slice(0, viewPly).map((m) => m.fenAfter)];
+      const fide = evaluateFideStatus(prefixFens);
+      const isHardTerminal =
+        c.isCheckmate() ||
+        c.isStalemate() ||
+        c.isInsufficientMaterial() ||
+        fide.isAutomaticOver ||
+        (isViewingFinalMainline && game.outcome === 'draw');
+      return {
+        turn: c.turn() as PieceColor,
+        isGameOver: isHardTerminal,
+        legalMoveCount: c.moves().length,
+      };
     } catch {
-      return { turn: 'w' as PieceColor, isGameOver: false };
+      return { turn: 'w' as PieceColor, isGameOver: false, legalMoveCount: 0 };
     }
-  }, [displayedFen]);
+  }, [displayedFen, activeBranch, viewPly, moves, startFen, activeBranchSteps, game.outcome]);
+  const displayedIsTerminalRef = useRef<boolean>(false);
+  useEffect(() => {
+    displayedIsTerminalRef.current = displayedChessInfo.isGameOver;
+  }, [displayedChessInfo.isGameOver]);
 
   const materialSummary = useMemo(
     () =>
@@ -620,7 +663,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
 
   const handleBoardVariationMove = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
-      if (loadingPgn || Boolean(pgnError)) return false;
+      if (loadingPgn || Boolean(pgnError) || displayedIsTerminalRef.current) return false;
 
       const res = applyVariationMove({
         startFen: startFenRef.current,
@@ -707,8 +750,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       return;
     }
 
-    const checkChess = new Chess(displayedFen);
-    if (checkChess.isGameOver()) {
+    if (displayedChessInfo.isGameOver) {
       setBestHintAnalysis(null);
       setBestHintLoading(false);
       setBestHintError('Posisi ini sudah berakhir (skakmat atau remis), tidak ada langkah legal.');
@@ -717,7 +759,8 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
 
     const targetFen = displayedFen;
     const cached = bestHintCacheRef.current.get(targetFen);
-    if (cached) {
+    const minNeededLines = Math.min(3, Math.max(1, displayedChessInfo.legalMoveCount));
+    if (cached && cached.depth >= 14 && cached.lines.length >= minNeededLines) {
       setBestHintAnalysis(cached);
       setBestHintError(null);
       setBestHintLoading(false);
@@ -778,7 +821,11 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         return activeVariationStep.evalBefore;
       }
     }
-    if (viewPly === 0) return { cp: 20, mate: null };
+    if (viewPly === 0) {
+      return moves[0]?.evalBefore && analyzedCount > 0
+        ? moves[0].evalBefore
+        : { cp: 20, mate: null };
+    }
     if (viewedMove && viewedMoveIsAnalyzed) {
       return viewedMove.evalAfter;
     }
@@ -896,12 +943,17 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
 
   const moveRows = useMemo(() => {
     const rows: { moveNumber: number; white?: MoveRecord; black?: MoveRecord }[] = [];
-    for (let i = 0; i < moves.length; i += 2) {
-      rows.push({
-        moveNumber: Math.floor(i / 2) + 1,
-        white: moves[i],
-        black: moves[i + 1],
-      });
+    for (const m of moves) {
+      if (m.color === 'w') {
+        rows.push({ moveNumber: m.moveNumber, white: m });
+      } else {
+        const last = rows[rows.length - 1];
+        if (last && !last.black && last.moveNumber === m.moveNumber) {
+          last.black = m;
+        } else {
+          rows.push({ moveNumber: m.moveNumber, black: m });
+        }
+      }
     }
     return rows;
   }, [moves]);
@@ -911,6 +963,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
       onOpenSettings();
       return;
     }
+    const myNonce = runNonceRef.current;
     setMoves((prev) =>
       prev.map((m) =>
         m.ply === record.ply ? { ...m, aiLoading: true, aiError: undefined } : m
@@ -922,6 +975,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         model: geminiModel,
         record,
       });
+      if (runNonceRef.current !== myNonce) return;
       setMoves((prev) =>
         prev.map((m) =>
           m.ply === record.ply
@@ -930,6 +984,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         )
       );
     } catch (err) {
+      if (runNonceRef.current !== myNonce) return;
       const msg = err instanceof Error ? err.message : 'Gagal meminta penjelasan Gemini.';
       setMoves((prev) =>
         prev.map((m) =>
@@ -944,6 +999,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
     const q = qaInput.trim();
     if (!q || qaLoading) return;
 
+    const myNonce = runNonceRef.current;
     setQaInput('');
     setQaMessages((prev) => [
       ...prev,
@@ -969,6 +1025,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               moveTimeMs: 450,
             })
           : null;
+      if (runNonceRef.current !== myNonce) return;
 
       if (geminiApiKey.trim()) {
         const answer = await askPositionQuestionWithGemini({
@@ -982,6 +1039,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
           analysis: liveEval,
           lastMoveRecord: viewedMoveIsAnalyzed ? viewedMove : null,
         });
+        if (runNonceRef.current !== myNonce) return;
         setQaMessages((prev) => [
           ...prev,
           {
@@ -1044,6 +1102,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         ]);
       }
     } catch (err) {
+      if (runNonceRef.current !== myNonce) return;
       setQaMessages((prev) => [
         ...prev,
         {
@@ -1056,7 +1115,9 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
         },
       ]);
     } finally {
-      setQaLoading(false);
+      if (runNonceRef.current === myNonce) {
+        setQaLoading(false);
+      }
     }
   };
 
@@ -1121,16 +1182,18 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
               <div className="text-xs text-slate-300 mt-1">
                 <span className="font-mono text-accent-light mr-1.5">{game.eco}</span>
                 <span className="font-semibold text-white">{game.openingName}</span>
-                <a
-                  href={game.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="Buka halaman sumber di Chess.com"
-                  className="ml-2.5 text-[11px] text-slate-400 hover:text-accent inline-flex items-center gap-1"
-                >
-                  Sumber
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                {game.url && /^https?:\/\//i.test(game.url) && (
+                  <a
+                    href={game.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Buka halaman sumber di Chess.com"
+                    className="ml-2.5 text-[11px] text-slate-400 hover:text-accent inline-flex items-center gap-1"
+                  >
+                    Sumber
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
               </div>
             </div>
           </div>
@@ -1568,7 +1631,7 @@ export const GameReviewView: React.FC<GameReviewViewProps> = ({
                   <span className="font-bold text-accent-light inline-flex items-center gap-1.5">
                     <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
                     Langkah Terbaik Komputer (Giliran{' '}
-                    {new Chess(displayedFen).turn() === 'w' ? 'Putih' : 'Hitam'})
+                    {displayedChessInfo.turn === 'w' ? 'Putih' : 'Hitam'})
                   </span>
                   {bestHintAnalysis?.fen === displayedFen && (
                     <span className="font-mono text-[11px] text-slate-400">

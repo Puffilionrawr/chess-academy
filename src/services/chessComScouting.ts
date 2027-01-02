@@ -33,10 +33,78 @@ const WINDOW_DAYS = 30;
 export const SCOUTING_STATS_GAME_CAP = 150;
 const MAX_ARCHIVE_FETCHES = 8;
 const MAX_STORED_LOSS_PGNS = 10;
+const MAX_PGN_MEMORY_ENTRIES = 500;
 
 const memoryCache = new Map<string, { expiresAt: number; report: ScoutingReport }>();
-/** Full in-memory PGN lookup keyed by game URL/id so every game is instantly reviewable without bloating localStorage */
+/** Bounded in-memory PGN lookup keyed by game URL/id so every recent game is reviewable without unbounded RAM growth */
 const pgnMemoryStore = new Map<string, string>();
+
+function setPgnMemory(key: string, pgn: string): void {
+  if (!key || !pgn) return;
+  if (pgnMemoryStore.has(key)) {
+    pgnMemoryStore.delete(key);
+  }
+  pgnMemoryStore.set(key, pgn);
+  while (pgnMemoryStore.size > MAX_PGN_MEMORY_ENTRIES) {
+    const oldest = pgnMemoryStore.keys().next().value;
+    if (oldest === undefined) break;
+    pgnMemoryStore.delete(oldest);
+  }
+}
+
+function setMemoryCacheEntry(username: string, report: ScoutingReport, expiresAt?: number): void {
+  const key = username.toLowerCase();
+  if (memoryCache.has(key)) {
+    memoryCache.delete(key);
+  }
+  memoryCache.set(key, {
+    expiresAt: expiresAt ?? Date.now() + CACHE_TTL_MS,
+    report,
+  });
+  const now = Date.now();
+  for (const [k, v] of memoryCache.entries()) {
+    if (v.expiresAt <= now) memoryCache.delete(k);
+  }
+  while (memoryCache.size > MAX_CACHED_PROFILES) {
+    const oldest = memoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryCache.delete(oldest);
+  }
+}
+
+function safeHttpsUrl(raw: string | null | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return fallback;
+}
+
+function safeOptionalHttpsUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+function sanitizeMd(text: string): string {
+  return text
+    .replace(/\r?\n/g, ' ')
+    .replace(/\|/g, '\\|')
+    .replace(/[[\]<>]/g, (ch) => `\\${ch}`)
+    .trim();
+}
 
 export const TIME_CLASS_LABELS: Record<ChessComTimeClass, string> = {
   rapid: 'Rapid',
@@ -329,7 +397,12 @@ export function normalizeChessComOpeningName(
   if (rawUrl) {
     const match = rawUrl.match(/\/openings\/([^?#]+)/i);
     if (match?.[1]) {
-      let slug = decodeURIComponent(match[1]);
+      let slug: string;
+      try {
+        slug = decodeURIComponent(match[1]);
+      } catch {
+        slug = match[1];
+      }
       // Strip move notation suffix such as "-4.O-O-a6-5.Ba4", "-3...Bf5", "-2.Nf3-Nc6"
       slug = slug.replace(/-\d+\.{1,3}.*$/, '');
       // Strip trailing standalone move tokens if any remain
@@ -356,8 +429,8 @@ export function normalizeChessComOpeningName(
  */
 export function countFullMovesFromPgn(pgn?: string): number {
   if (!pgn) return 0;
-  // Remove header lines
-  const moveSection = pgn.replace(/^\[[^\]]*\]\s*$/gm, '').trim();
+  // Remove quoted header lines even if header values include brackets like [Event "Blitz [U1600]"]
+  const moveSection = pgn.replace(/^\s*\[[A-Za-z0-9_]+\s+"(?:\\.|[^"\\])*"\]\s*$/gm, '').trim();
   if (!moveSection) return 0;
   // Remove comments like {[%clk 0:04:59.8]}
   const stripped = moveSection.replace(/\{[^}]*\}/g, ' ');
@@ -471,7 +544,8 @@ export function buildScoutingReport(params: {
   const targetUser = params.username.toLowerCase();
 
   // 1. Profile
-  const profileUrl = params.rawPlayer.url || `https://www.chess.com/member/${targetUser}`;
+  const fallbackProfileUrl = `https://www.chess.com/member/${encodeURIComponent(targetUser)}`;
+  const profileUrl = safeHttpsUrl(params.rawPlayer.url, fallbackProfileUrl);
   const displayFromUrl = profileUrl.match(/\/member\/([^/?#]+)/i)?.[1];
   const displayUsername = displayFromUrl || params.rawPlayer.username || targetUser;
   const countryCode = params.rawPlayer.country?.match(/\/country\/([A-Z]{2})$/i)?.[1]?.toUpperCase() ?? null;
@@ -483,7 +557,7 @@ export function buildScoutingReport(params: {
     displayUsername,
     name: params.rawPlayer.name?.trim() || null,
     title: params.rawPlayer.title?.trim() || null,
-    avatar: params.rawPlayer.avatar || null,
+    avatar: safeOptionalHttpsUrl(params.rawPlayer.avatar),
     profileUrl,
     countryCode,
     league: params.rawPlayer.league?.trim() || null,
@@ -590,15 +664,15 @@ export function buildScoutingReport(params: {
         : null;
 
     if (g.pgn) {
-      pgnMemoryStore.set(dedupeKey, g.pgn);
+      setPgnMemory(dedupeKey, g.pgn);
       if (g.url) {
-        pgnMemoryStore.set(g.url, g.pgn);
+        setPgnMemory(g.url, g.pgn);
       }
     }
 
     allNormalizedGames.push({
       id: dedupeKey,
-      url: g.url || profileUrl,
+      url: safeHttpsUrl(g.url, profileUrl),
       endTimeUnix: endTime,
       timeClass: g.time_class,
       timeControl: g.time_control || '-',
@@ -1209,35 +1283,57 @@ function buildDeterministicBrief(
   } ${weaknessText}`.trim();
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 10000): Promise<T> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (res.status === 404) {
-      throw new Error('CHESS_COM_404');
-    }
-    if (res.status === 410) {
-      throw new Error('CHESS_COM_410');
-    }
-    if (res.status === 429) {
-      throw new Error('CHESS_COM_429');
-    }
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return (await res.json()) as T;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Permintaan ke API Chess.com melewati batas waktu (timeout). Periksa koneksi internet lalu coba lagi.');
-    }
-    throw err;
-  } finally {
-    window.clearTimeout(timer);
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  timeoutMs = 10000,
+  callerSignal?: AbortSignal
+): Promise<T> {
+  if (callerSignal?.aborted) {
+    throw new Error('SCOUT_ABORTED');
   }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const onCallerAbort = () => controller.abort();
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (res.status === 404) {
+        throw new Error('CHESS_COM_404');
+      }
+      if (res.status === 410) {
+        throw new Error('CHESS_COM_410');
+      }
+      if (res.status === 429) {
+        if (attempt === 0 && !callerSignal?.aborted) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 900));
+          if (callerSignal?.aborted) throw new Error('SCOUT_ABORTED');
+          continue;
+        }
+        throw new Error('CHESS_COM_429');
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return (await res.json()) as T;
+    } catch (err) {
+      if (callerSignal?.aborted) {
+        throw new Error('SCOUT_ABORTED');
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Permintaan ke API Chess.com melewati batas waktu (timeout). Periksa koneksi internet lalu coba lagi.');
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+  }
+  throw new Error('CHESS_COM_429');
 }
 
 interface StoredCachePayload {
@@ -1308,7 +1404,34 @@ function writePersistentCache(username: string, report: ScoutingReport): void {
       ...filtered,
     ].slice(0, MAX_CACHED_PROFILES);
 
-    localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify({ entries: nextEntries }));
+    // Quota-resilient write: progressively evict older cached profiles if storage is tight
+    for (let cap = nextEntries.length; cap >= 1; cap--) {
+      try {
+        localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify({ entries: nextEntries.slice(0, cap) }));
+        return;
+      } catch {
+        // Retry with fewer profiles
+      }
+    }
+
+    // Final minimal fallback: strip inline loss PGNs for the newest entry
+    const strippedGames = compactGames.map((g) => {
+      const { pgn: _omit, ...rest } = g;
+      void _omit;
+      return rest;
+    });
+    localStorage.setItem(
+      CACHE_STORAGE_KEY,
+      JSON.stringify({
+        entries: [
+          {
+            username,
+            expiresAt: now + CACHE_TTL_MS,
+            report: { ...compactReport, last30Days: { ...compactReport.last30Days, games: strippedGames } },
+          },
+        ],
+      })
+    );
   } catch {
     // Ignore localStorage quota failures gracefully
   }
@@ -1519,10 +1642,7 @@ export function recordLocalGameReviewAccuracy(
 
   const username = currentReport.profile.username.toLowerCase();
   const existingMem = memoryCache.get(username);
-  memoryCache.set(username, {
-    expiresAt: existingMem?.expiresAt ?? Date.now() + CACHE_TTL_MS,
-    report: reconciled,
-  });
+  setMemoryCacheEntry(username, reconciled, existingMem?.expiresAt);
   writePersistentCache(username, reconciled);
 
   return { report: reconciled, updated: true, keptChessCom: false };
@@ -1570,10 +1690,7 @@ export function applyOfficialChessComAccuracy(
 
   const username = currentReport.profile.username.toLowerCase();
   const existingMem = memoryCache.get(username);
-  memoryCache.set(username, {
-    expiresAt: existingMem?.expiresAt ?? Date.now() + CACHE_TTL_MS,
-    report: reconciled,
-  });
+  setMemoryCacheEntry(username, reconciled, existingMem?.expiresAt);
   writePersistentCache(username, reconciled);
 
   return reconciled;
@@ -1587,9 +1704,11 @@ export async function fetchChessComScoutingReport(
   rawInput: string,
   options?: {
     forceRefresh?: boolean;
+    signal?: AbortSignal;
     onProgress?: (stage: string) => void;
   }
 ): Promise<ScoutingReport> {
+  const signal = options?.signal;
   const parsed = parseChessComInput(rawInput);
   if (!parsed.ok) {
     throw new Error(parsed.error);
@@ -1614,7 +1733,7 @@ export async function fetchChessComScoutingReport(
         localAccMap
       );
       pruneLocalReviewAccuracies(supersededKeys);
-      memoryCache.set(username, { expiresAt: Date.now() + CACHE_TTL_MS, report: reconciled });
+      setMemoryCacheEntry(username, reconciled);
       return reconciled;
     }
   }
@@ -1622,7 +1741,9 @@ export async function fetchChessComScoutingReport(
   try {
     options?.onProgress?.(`Mengambil profil akun "${username}"...`);
     const rawPlayer = await fetchJsonWithTimeout<RawChessComPlayer>(
-      `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}`
+      `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}`,
+      10000,
+      signal
     );
     const accountStatus = classifyChessComAccountStatus(rawPlayer.status);
 
@@ -1630,7 +1751,9 @@ export async function fetchChessComScoutingReport(
     let rawStats: RawChessComStats = {};
     try {
       rawStats = await fetchJsonWithTimeout<RawChessComStats>(
-        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/stats`
+        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/stats`,
+        10000,
+        signal
       );
     } catch (statsErr) {
       if (
@@ -1648,7 +1771,9 @@ export async function fetchChessComScoutingReport(
     let archivesPayload: { archives?: string[] } = { archives: [] };
     try {
       archivesPayload = await fetchJsonWithTimeout<{ archives?: string[] }>(
-        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/games/archives`
+        `${CHESS_COM_API_BASE}/player/${encodeURIComponent(username)}/games/archives`,
+        10000,
+        signal
       );
     } catch (archErr) {
       if (
@@ -1672,6 +1797,7 @@ export async function fetchChessComScoutingReport(
 
     // Strictly sequential archive fetches to avoid Chess.com HTTP 429 burst blocks
     for (let i = 0; i < candidateArchives.length; i++) {
+      if (signal?.aborted) throw new Error('SCOUT_ABORTED');
       const archiveUrl = candidateArchives[i];
       const neededFor30Days = recent30DaySet.has(archiveUrl);
       if (!neededFor30Days && collectedStandardGames >= SCOUTING_STATS_GAME_CAP) {
@@ -1684,7 +1810,8 @@ export async function fetchChessComScoutingReport(
       try {
         const monthPayload = await fetchJsonWithTimeout<{ games?: RawChessComGame[] }>(
           archiveUrl,
-          15000
+          15000,
+          signal
         );
         if (Array.isArray(monthPayload.games)) {
           for (const item of monthPayload.games) {
@@ -1709,6 +1836,8 @@ export async function fetchChessComScoutingReport(
       }
     }
 
+    if (signal?.aborted) throw new Error('SCOUT_ABORTED');
+
     options?.onProgress?.('Menghitung statistik 150 game terakhir, repertoar, dan profil VS Cloning...');
     const rawReport = buildScoutingReport({
       username,
@@ -1722,9 +1851,11 @@ export async function fetchChessComScoutingReport(
     );
     pruneLocalReviewAccuracies(supersededKeys);
 
-    memoryCache.set(username, { expiresAt: Date.now() + CACHE_TTL_MS, report });
-    writePersistentCache(username, report);
-    saveRecentScoutedUsername(report.profile.displayUsername);
+    if (!signal?.aborted) {
+      setMemoryCacheEntry(username, report);
+      writePersistentCache(username, report);
+      saveRecentScoutedUsername(report.profile.displayUsername);
+    }
 
     return report;
   } catch (err) {
@@ -1804,12 +1935,13 @@ export function buildScoutedGameFromRaw(
       ? round1(raw.accuracies.black)
       : null;
 
-  const gameUrl = raw.url || `https://www.chess.com/member/${displayUsername.toLowerCase()}`;
+  const fallbackGameUrl = `https://www.chess.com/member/${encodeURIComponent(displayUsername.toLowerCase())}`;
+  const gameUrl = safeHttpsUrl(raw.url, fallbackGameUrl);
   const id = gameUrl;
 
   if (raw.pgn) {
-    pgnMemoryStore.set(id, raw.pgn);
-    if (raw.url) pgnMemoryStore.set(raw.url, raw.pgn);
+    setPgnMemory(id, raw.pgn);
+    if (raw.url) setPgnMemory(raw.url, raw.pgn);
   }
 
   const localMap = loadLocalReviewAccuracies();
@@ -1875,7 +2007,9 @@ export function findCachedScoutedGameById(
     return true;
   };
 
+  const now = Date.now();
   for (const entry of memoryCache.values()) {
+    if (entry.expiresAt <= now) continue;
     const hit = entry.report.last30Days.games.find((g) => matches(g.url) || matches(g.id));
     if (hit) {
       return { game: hit, displayUsername: entry.report.profile.displayUsername };
@@ -1887,6 +2021,7 @@ export function findCachedScoutedGameById(
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredCachePayload;
     for (const entry of parsed.entries ?? []) {
+      if (entry.expiresAt <= now) continue;
       const hit = entry.report?.last30Days?.games?.find(
         (g) => matches(g.url) || matches(g.id)
       );
@@ -1930,11 +2065,12 @@ export async function ensureScoutedGamePgn(
   const games = payload.games ?? [];
 
   let matchedPgn: string | null = null;
+  const targetGameKey = normalizeGameKey(game.url);
   for (const raw of games) {
     if (raw.pgn && raw.url) {
-      pgnMemoryStore.set(raw.url, raw.pgn);
+      setPgnMemory(raw.url, raw.pgn);
     }
-    if (raw.url === game.url) {
+    if (raw.url && normalizeGameKey(raw.url) === targetGameKey) {
       if (raw.pgn) {
         matchedPgn = raw.pgn;
       }
@@ -1981,12 +2117,12 @@ export function buildScoutingMarkdown(
 
   const lines: string[] = [];
   lines.push(
-    `# Laporan Scouting Chess.com: ${profile.title ? `[${profile.title}] ` : ''}${profile.displayUsername}`
+    `# Laporan Scouting Chess.com: ${profile.title ? `[${sanitizeMd(profile.title)}] ` : ''}${sanitizeMd(profile.displayUsername)}`
   );
   lines.push('');
-  lines.push(`- **Profil:** ${profile.profileUrl}`);
-  if (profile.name) lines.push(`- **Nama:** ${profile.name}`);
-  lines.push(`- **Liga:** ${profile.league ?? 'Tidak aktif / Tidak tersedia'}`);
+  lines.push(`- **Profil:** ${safeHttpsUrl(profile.profileUrl, '')}`);
+  if (profile.name) lines.push(`- **Nama:** ${sanitizeMd(profile.name)}`);
+  lines.push(`- **Liga:** ${profile.league ? sanitizeMd(profile.league) : 'Tidak aktif / Tidak tersedia'}`);
   lines.push(
     `- **Umur Akun:** ${profile.accountAgeLabel} (Bergabung ${formatDateId(profile.joinedUnix)})`
   );
@@ -2089,7 +2225,7 @@ export function buildScoutingMarkdown(
       lines.push('| :--- | :--- | ---: | :--- | ---: | ---: | ---: |');
       for (const op of last30Days.whiteOpenings.slice(0, 6)) {
         lines.push(
-          `| ${op.eco} | ${op.name} | ${op.games} | ${op.wins}-${op.draws}-${op.losses} | ${op.winRate}% | ${op.scoreRate}% | ${op.avgOpponentRating} |`
+          `| ${sanitizeMd(op.eco)} | ${sanitizeMd(op.name)} | ${op.games} | ${op.wins}-${op.draws}-${op.losses} | ${op.winRate}% | ${op.scoreRate}% | ${op.avgOpponentRating} |`
         );
       }
     }
@@ -2104,7 +2240,7 @@ export function buildScoutingMarkdown(
       lines.push('| :--- | :--- | ---: | :--- | ---: | ---: | ---: |');
       for (const op of last30Days.blackOpenings.slice(0, 6)) {
         lines.push(
-          `| ${op.eco} | ${op.name} | ${op.games} | ${op.wins}-${op.draws}-${op.losses} | ${op.winRate}% | ${op.scoreRate}% | ${op.avgOpponentRating} |`
+          `| ${sanitizeMd(op.eco)} | ${sanitizeMd(op.name)} | ${op.games} | ${op.wins}-${op.draws}-${op.losses} | ${op.winRate}% | ${op.scoreRate}% | ${op.avgOpponentRating} |`
         );
       }
     }
@@ -2171,12 +2307,16 @@ export function buildScoutingMarkdown(
             ? `${g.playerAccuracy}% (${g.accuracyEngineLabel ?? 'Stockfish'})`
             : `${g.playerAccuracy}%`
           : '-';
+      const safeGameLink = safeOptionalHttpsUrl(g.url);
+      const openingCell = safeGameLink
+        ? `[${sanitizeMd(g.openingName)}](${encodeURI(safeGameLink)})`
+        : sanitizeMd(g.openingName);
       lines.push(
         `| ${formatDateId(g.endTimeUnix)} | ${TIME_CLASS_LABELS[g.timeClass]} | ${
           g.playerColor === 'w' ? 'Putih' : 'Hitam'
-        } | ${g.opponentUsername} (${g.opponentRating}) | ${resLabel} | ${g.terminationLabel} | ${
+        } | ${sanitizeMd(g.opponentUsername)} (${g.opponentRating}) | ${resLabel} | ${sanitizeMd(g.terminationLabel)} | ${
           g.moveCount || '-'
-        } | ${accLabel} | [${g.openingName}](${g.url}) |`
+        } | ${accLabel} | ${openingCell} |`
       );
     }
     lines.push('');

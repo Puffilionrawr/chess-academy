@@ -34,16 +34,13 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { ACADEMY_LESSONS } from './data/curriculum';
+import { TOTAL_ACADEMY_DRILLS } from './data/curriculumMeta';
 import { detectOpening, isMoveInOpeningBook } from './data/openings';
 import {
   askPositionQuestionWithGemini,
   explainMoveWithGemini,
 } from './services/geminiCoach';
-import {
-  type CloningMoveDecision,
-  chooseCloningBotMove,
-} from './services/playerCloningBot';
+import type { CloningMoveDecision } from './services/playerCloningBot';
 import { stockfishService } from './services/stockfishEngine';
 import {
   buildDeterministicCoachText,
@@ -198,6 +195,7 @@ export function App() {
   const [gameOverModalOpen, setGameOverModalOpen] = useState(false);
   const [isReviewMode, setIsReviewMode] = useState(false);
   const [reviewMetaLabel, setReviewMetaLabel] = useState<string | null>(null);
+  const [reviewOpponentLabel, setReviewOpponentLabel] = useState<string | null>(null);
   const [pgnCopied, setPgnCopied] = useState(false);
   // Interactive What-If variation branches during Post-Game / History review
   const [reviewBranches, setReviewBranches] = useState<VariationBranchMap>({});
@@ -210,6 +208,8 @@ export function App() {
 
   // Refs to prevent stale async callbacks
   const sessionNonceRef = useRef<number>(1);
+  const liveAnalysisNonceRef = useRef<number>(0);
+  const activeAnalysisCountRef = useRef<number>(0);
   const gameStartFenRef = useRef<string>(START_FEN);
   const preMoveAnalysisCacheRef = useRef<Map<string, EngineAnalysis>>(new Map());
   const hintRequestNonceRef = useRef<number>(0);
@@ -293,6 +293,24 @@ export function App() {
     document.documentElement.dataset.theme = settings.boardTheme;
   }, [settings.boardTheme]);
 
+  const beginAnalysis = useCallback(() => {
+    activeAnalysisCountRef.current += 1;
+    setIsAnalyzing(true);
+  }, []);
+
+  const endAnalysis = useCallback(() => {
+    activeAnalysisCountRef.current = Math.max(0, activeAnalysisCountRef.current - 1);
+    if (activeAnalysisCountRef.current === 0) {
+      setIsAnalyzing(false);
+    }
+  }, []);
+
+  const resetAnalysisState = useCallback(() => {
+    liveAnalysisNonceRef.current += 1;
+    activeAnalysisCountRef.current = 0;
+    setIsAnalyzing(false);
+  }, []);
+
   // Initialize or hot-switch Stockfish WebAssembly workers (#4)
   useEffect(() => {
     let active = true;
@@ -304,7 +322,11 @@ export function App() {
     setEngineFallbackNotice(null);
     preMoveAnalysisCacheRef.current.clear();
 
-    const bootPromise = isInitialBoot
+    const shouldReuseBoot =
+      isInitialBoot ||
+      (stockfishService.hasBooted() && stockfishService.getVariant() === settings.engineVariant);
+
+    const bootPromise = shouldReuseBoot
       ? stockfishService.ensureReady(settings.engineVariant)
       : stockfishService.switchVariant(settings.engineVariant);
 
@@ -325,7 +347,8 @@ export function App() {
             ? movesRef.current[movesRef.current.length - 1].fenAfter
             : gameStartFenRef.current;
 
-        setIsAnalyzing(true);
+        const myLiveNonce = ++liveAnalysisNonceRef.current;
+        beginAnalysis();
         try {
           const initial = await stockfishService.analyzePosition(targetFen, {
             depth: 12,
@@ -334,9 +357,13 @@ export function App() {
           });
           if (!active) return;
           preMoveAnalysisCacheRef.current.set(targetFen, initial);
-          setLiveAnalysis(initial);
+          if (liveAnalysisNonceRef.current === myLiveNonce && displayedFenRef.current === targetFen) {
+            setLiveAnalysis(initial);
+          }
+        } catch {
+          // Ignore superseded boot analysis
         } finally {
-          if (active) setIsAnalyzing(false);
+          if (active) endAnalysis();
         }
       })
       .catch((err) => {
@@ -348,28 +375,69 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [settings.engineVariant]);
+  }, [settings.engineVariant, beginAnalysis, endAnalysis]);
 
-  // Keyboard navigation for moves
+  // Keyboard navigation for moves & What-If variation branches (suppressed while any dialog is open)
   useEffect(() => {
     if (activeTab !== 'play') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
       }
-      if (e.key === 'ArrowLeft') {
-        setViewPly((p) => {
-          const next = Math.max(0, p - 1);
-          setFocusedMovePly(next > 0 ? next : null);
-          return next;
+      if (e.key === 'Escape' && activeReviewBranchRef.current) {
+        e.preventDefault();
+        const anchor = activeReviewBranchRef.current.anchorPly;
+        setActiveReviewBranch(null);
+        setViewPly(anchor);
+        setFocusedMovePly(anchor > 0 ? anchor : null);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const next = stepVariationBack({
+          activeBranch: activeReviewBranchRef.current,
+          viewPly: viewPlyRef.current,
         });
+        setActiveReviewBranch(next.activeBranch);
+        if (!next.activeBranch) {
+          setViewPly(next.viewPly);
+          setFocusedMovePly(next.viewPly > 0 ? next.viewPly : null);
+          if (next.viewPly < movesRef.current.length) setQueuedPremove(null);
+        }
       } else if (e.key === 'ArrowRight') {
-        setViewPly((p) => {
-          const next = Math.min(movesRef.current.length, p + 1);
-          setFocusedMovePly(next > 0 ? next : null);
-          return next;
+        e.preventDefault();
+        const next = stepVariationForward({
+          activeBranch: activeReviewBranchRef.current,
+          branchesByAnchor: reviewBranchesRef.current,
+          viewPly: viewPlyRef.current,
+          mainlineLength: movesRef.current.length,
         });
+        setActiveReviewBranch(next.activeBranch);
+        if (!next.activeBranch) {
+          setViewPly(next.viewPly);
+          setFocusedMovePly(next.viewPly > 0 ? next.viewPly : null);
+        }
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setActiveReviewBranch(null);
+        setViewPly(0);
+        setFocusedMovePly(null);
+        if (movesRef.current.length > 0) setQueuedPremove(null);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        if (activeReviewBranchRef.current) {
+          const steps = reviewBranchesRef.current[activeReviewBranchRef.current.anchorPly] ?? [];
+          if (steps.length > 0) {
+            setActiveReviewBranch({
+              anchorPly: activeReviewBranchRef.current.anchorPly,
+              cursor: steps.length,
+            });
+          }
+        } else {
+          const lastPly = movesRef.current.length;
+          setViewPly(lastPly);
+          setFocusedMovePly(lastPly > 0 ? lastPly : null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -496,6 +564,7 @@ export function App() {
           winProbLoss: m.winProbLoss,
           allowedMate: m.facts.allowedMate,
           missedMate: m.facts.missedMate,
+          isExactBest: m.bestMoveUci !== null && m.uci === m.bestMoveUci,
         })
       );
     }
@@ -592,25 +661,29 @@ export function App() {
     [updateMovesSafe]
   );
 
-  const preAnalyzePosition = useCallback(async (fen: string, sessionNonce: number) => {
-    setIsAnalyzing(true);
-    try {
-      const analysis = await stockfishService.analyzePosition(fen, {
-        depth: 12,
-        multiPv: 3,
-        moveTimeMs: 650,
-      });
-      if (sessionNonceRef.current !== sessionNonce) return;
-      preMoveAnalysisCacheRef.current.set(fen, analysis);
-      setLiveAnalysis(analysis);
-    } catch {
-      // Ignore cancelled sessions
-    } finally {
-      if (sessionNonceRef.current === sessionNonce) {
-        setIsAnalyzing(false);
+  const preAnalyzePosition = useCallback(
+    async (fen: string, sessionNonce: number) => {
+      const myLiveNonce = ++liveAnalysisNonceRef.current;
+      beginAnalysis();
+      try {
+        const analysis = await stockfishService.analyzePosition(fen, {
+          depth: 12,
+          multiPv: 3,
+          moveTimeMs: 650,
+        });
+        if (sessionNonceRef.current !== sessionNonce) return;
+        preMoveAnalysisCacheRef.current.set(fen, analysis);
+        if (liveAnalysisNonceRef.current === myLiveNonce && displayedFenRef.current === fen) {
+          setLiveAnalysis(analysis);
+        }
+      } catch {
+        // Ignore cancelled sessions
+      } finally {
+        endAnalysis();
       }
-    }
-  }, []);
+    },
+    [beginAnalysis, endAnalysis]
+  );
 
   const playBotTurn = useCallback(
     async (
@@ -629,6 +702,8 @@ export function App() {
         let botUci: string | null = null;
         let cloneDecision: CloningMoveDecision | null = null;
         if (activeClone) {
+          const { chooseCloningBotMove } = await import('./services/playerCloningBot');
+          if (sessionNonceRef.current !== sessionNonce) return;
           const decision = await chooseCloningBotMove({
             fen: fenForBot,
             botColor: botSide,
@@ -672,9 +747,15 @@ export function App() {
             : currentMovesSnapshot;
         const fenAfterBot = chess.fen();
         const botPly = liveSnapshot.length + 1;
-        const moveNumber = Math.ceil(botPly / 2);
+        const botFenParts = fenForBot.trim().split(/\s+/);
+        const parsedBotMoveNo = botFenParts.length >= 6 ? parseInt(botFenParts[5], 10) : NaN;
+        const moveNumber =
+          Number.isFinite(parsedBotMoveNo) && parsedBotMoveNo >= 1
+            ? parsedBotMoveNo
+            : Math.ceil(botPly / 2);
         const botColor: PieceColor = pColor === 'w' ? 'b' : 'w';
         const sanHistory = [...liveSnapshot.map((m) => m.san), botMove.san];
+        const isStandardStart = gameStartFenRef.current === START_FEN;
 
         const prevEval =
           liveSnapshot.length > 0
@@ -693,6 +774,7 @@ export function App() {
           evalBefore: prevEval,
           evalAfter: prevEval,
           bestMoveSan: botMove.san,
+          isStandardStart,
         });
 
         const botRecord: MoveRecord = {
@@ -714,7 +796,8 @@ export function App() {
           continuationSan: [],
           winProbLoss: 0,
           cpLoss: 0,
-          classification: isMoveInOpeningBook(sanHistory, fenAfterBot) ? 'book' : 'good',
+          classification:
+            isStandardStart && isMoveInOpeningBook(sanHistory, fenAfterBot) ? 'book' : 'good',
           facts,
           deterministicCoach: activeClone
             ? `VS Cloning · ${activeClone.displayUsername} merespons dengan ${botMove.san}${
@@ -744,6 +827,7 @@ export function App() {
           setIsReviewMode(false);
           setGameOverModalOpen(true);
           window.setTimeout(() => {
+            if (sessionNonceRef.current !== sessionNonce) return;
             persistGame(movesRef.current, result, fullReason, pColor, activeDiff);
           }, 400);
           return;
@@ -764,42 +848,53 @@ export function App() {
             const autoPromo: PieceType | undefined = legalMatch.isPromotion() ? 'q' : undefined;
             window.setTimeout(() => {
               if (sessionNonceRef.current !== sessionNonce) return;
-              executePlayerMoveRef.current?.(pendingPm.from, pendingPm.to, autoPromo);
+              const executed = executePlayerMoveRef.current?.(pendingPm.from, pendingPm.to, autoPromo);
+              if (!executed && sessionNonceRef.current === sessionNonce) {
+                void preAnalyzePosition(fenAfterBot, sessionNonce);
+              }
             }, 35);
             return;
           }
         }
 
         // No premove executed -> pre-analyze player's upcoming turn
-        setIsAnalyzing(true);
-        const postBotAnalysis = await stockfishService.analyzePosition(fenAfterBot, {
-          depth: 12,
-          multiPv: 3,
-          moveTimeMs: 650,
-        });
-        if (sessionNonceRef.current !== sessionNonce) return;
-        preMoveAnalysisCacheRef.current.set(fenAfterBot, postBotAnalysis);
-        setLiveAnalysis(postBotAnalysis);
-        updateMovesSafe((prev) =>
-          prev.map((m) =>
-            m.ply === botPly
-              ? {
-                  ...m,
-                  evalAfter: postBotAnalysis.score,
-                  continuationSan: postBotAnalysis.lines[0]?.pvSan ?? [],
-                }
-              : m
-          )
-        );
-        setIsAnalyzing(false);
+        const myLiveNonce = ++liveAnalysisNonceRef.current;
+        beginAnalysis();
+        try {
+          const postBotAnalysis = await stockfishService.analyzePosition(fenAfterBot, {
+            depth: 12,
+            multiPv: 3,
+            moveTimeMs: 650,
+          });
+          if (sessionNonceRef.current !== sessionNonce) return;
+          preMoveAnalysisCacheRef.current.set(fenAfterBot, postBotAnalysis);
+          if (
+            liveAnalysisNonceRef.current === myLiveNonce &&
+            displayedFenRef.current === fenAfterBot
+          ) {
+            setLiveAnalysis(postBotAnalysis);
+          }
+          updateMovesSafe((prev) =>
+            prev.map((m) =>
+              m.ply === botPly
+                ? {
+                    ...m,
+                    evalAfter: postBotAnalysis.score,
+                    continuationSan: postBotAnalysis.lines[0]?.pvSan ?? [],
+                  }
+                : m
+            )
+          );
+        } finally {
+          endAnalysis();
+        }
       } catch {
         if (sessionNonceRef.current === sessionNonce) {
           setIsBotThinking(false);
-          setIsAnalyzing(false);
         }
       }
     },
-    [persistGame, updateMovesSafe]
+    [persistGame, updateMovesSafe, beginAnalysis, endAnalysis, preAnalyzePosition]
   );
 
   const startNewGame = useCallback(
@@ -825,13 +920,16 @@ export function App() {
       setGameOverModalOpen(false);
       setIsReviewMode(false);
       setReviewMetaLabel(null);
+      setReviewOpponentLabel(null);
       setPgnCopied(false);
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
       setCloningLastDecision(null);
       setChatMessages([]);
+      setChatLoading(false);
       setIsBotThinking(false);
+      resetAnalysisState();
       preMoveAnalysisCacheRef.current.clear();
 
       await stockfishService.newGame();
@@ -913,13 +1011,16 @@ export function App() {
       setGameOverModalOpen(false);
       setIsReviewMode(false);
       setReviewMetaLabel(label ?? 'Permainan Posisi Kustom (Board Editor)');
+      setReviewOpponentLabel(null);
       setPgnCopied(false);
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
       setCloningLastDecision(null);
       setChatMessages([]);
+      setChatLoading(false);
       setIsBotThinking(false);
+      resetAnalysisState();
       preMoveAnalysisCacheRef.current.clear();
       setActiveTab('play');
 
@@ -1036,6 +1137,7 @@ export function App() {
       setGameOverState(null);
       setGameOverModalOpen(false);
       setIsReviewMode(false);
+      setReviewOpponentLabel(null);
       setPgnCopied(false);
       setReviewMetaLabel(
         openingInfo
@@ -1049,7 +1151,9 @@ export function App() {
       setReviewBranchAnalyzing(false);
       setCloningLastDecision(null);
       setChatMessages([]);
+      setChatLoading(false);
       setIsBotThinking(false);
+      resetAnalysisState();
       preMoveAnalysisCacheRef.current.clear();
       setActiveTab('play');
 
@@ -1111,9 +1215,15 @@ export function App() {
       const fenAfter = chess.fen();
       const playedUci = `${from}${to}${promotion ?? ''}`;
       const playerPly = currentSnapshot.length + 1;
-      const moveNumber = Math.ceil(playerPly / 2);
+      const pFenParts = fenBefore.trim().split(/\s+/);
+      const parsedPlayerMoveNo = pFenParts.length >= 6 ? parseInt(pFenParts[5], 10) : NaN;
+      const moveNumber =
+        Number.isFinite(parsedPlayerMoveNo) && parsedPlayerMoveNo >= 1
+          ? parsedPlayerMoveNo
+          : Math.ceil(playerPly / 2);
       const sanHistory = [...currentSnapshot.map((m) => m.san), moveResult.san];
       const nonce = sessionNonceRef.current;
+      const isStandardStart = gameStartFenRef.current === START_FEN;
 
       setQueuedPremove(null);
 
@@ -1138,6 +1248,7 @@ export function App() {
         evalBefore: provisionalEvalBefore,
         evalAfter: provisionalEvalBefore,
         bestMoveSan: cachedBefore?.bestMoveSan ?? null,
+        isStandardStart,
       });
 
       const provisionalRecord: MoveRecord = {
@@ -1160,7 +1271,7 @@ export function App() {
         winProbLoss: 0,
         cpLoss: 0,
         classification:
-          gameStartFenRef.current === START_FEN && isMoveInOpeningBook(sanHistory, fenAfter)
+          isStandardStart && isMoveInOpeningBook(sanHistory, fenAfter)
             ? 'book'
             : 'good',
         facts: provisionalFacts,
@@ -1203,7 +1314,7 @@ export function App() {
       }
 
       (async () => {
-        setIsAnalyzing(true);
+        beginAnalysis();
         try {
           let beforeAnalysis = cachedBefore;
           if (!beforeAnalysis) {
@@ -1214,6 +1325,21 @@ export function App() {
             });
             if (sessionNonceRef.current !== nonce) return;
             preMoveAnalysisCacheRef.current.set(fenBefore, beforeAnalysis);
+            // Backfill previous bot move's evalAfter if a premove bypassed postBotAnalysis
+            if (playerPly > 1) {
+              const prevPly = playerPly - 1;
+              updateMovesSafe((prev) =>
+                prev.map((m) =>
+                  m.ply === prevPly && !m.isPlayerMove
+                    ? {
+                        ...m,
+                        evalAfter: beforeAnalysis!.score,
+                        continuationSan: beforeAnalysis!.lines[0]?.pvSan ?? m.continuationSan,
+                      }
+                    : m
+                )
+              );
+            }
           }
 
           let afterAnalysis: EngineAnalysis;
@@ -1273,8 +1399,7 @@ export function App() {
                 )
               : 0;
 
-          const inBook =
-            gameStartFenRef.current === START_FEN && isMoveInOpeningBook(sanHistory, fenAfter);
+          const inBook = isStandardStart && isMoveInOpeningBook(sanHistory, fenAfter);
           const facts = extractTacticalFacts({
             fenBefore,
             fenAfter,
@@ -1287,6 +1412,7 @@ export function App() {
             evalBefore,
             evalAfter,
             bestMoveSan: beforeAnalysis.bestMoveSan,
+            isStandardStart,
           });
 
           const { isSacrifice, isObviousRecapture } = detectMoveSacrificeAndRecapture({
@@ -1358,6 +1484,7 @@ export function App() {
 
           if (immediateAutoOverMeta) {
             window.setTimeout(() => {
+              if (sessionNonceRef.current !== nonce) return;
               persistGame(
                 movesRef.current,
                 immediateAutoOverMeta.result,
@@ -1377,9 +1504,7 @@ export function App() {
             void requestGeminiForMove(finalizedRecord, nonce);
           }
         } finally {
-          if (sessionNonceRef.current === nonce) {
-            setIsAnalyzing(false);
-          }
+          endAnalysis();
         }
       })();
 
@@ -1415,6 +1540,10 @@ export function App() {
     sessionNonceRef.current += 1;
     setIsBotThinking(false);
     setQueuedPremove(null);
+    resetAnalysisState();
+    const cleanedMoves = movesRef.current.map((m) => (m.provisional ? { ...m, provisional: false } : m));
+    movesRef.current = cleanedMoves;
+    setMoves(cleanedMoves);
     const reason =
       kind === 'threefold'
         ? `Remis diklaim: Pengulangan Posisi ${liveFideStatus.claim.repetitionCount} Kali (FIDE Pasal 9.2).`
@@ -1422,17 +1551,27 @@ export function App() {
     setGameOverState({ result: 'draw', reason });
     setIsReviewMode(false);
     setGameOverModalOpen(true);
-    persistGame(movesRef.current, 'draw', reason, playerColor, difficulty);
+    persistGame(cleanedMoves, 'draw', reason, playerColor, difficulty);
   };
 
   const handleUndo = () => {
-    if (moves.length === 0 || isReviewMode || settings.coachMode === 'exam') return;
+    if (
+      engineStatus !== 'ready' ||
+      movesRef.current.length === 0 ||
+      isReviewMode ||
+      gameOverState ||
+      settings.coachMode === 'exam'
+    ) {
+      return;
+    }
     sessionNonceRef.current += 1;
     const nonce = sessionNonceRef.current;
     setIsBotThinking(false);
     setQueuedPremove(null);
+    setCloningLastDecision(null);
+    resetAnalysisState();
 
-    const nextMoves = [...moves];
+    const nextMoves = [...movesRef.current];
     if (nextMoves.length > 0 && !nextMoves[nextMoves.length - 1].isPlayerMove) {
       nextMoves.pop();
     }
@@ -1448,7 +1587,12 @@ export function App() {
 
     const nextFen =
       nextMoves.length > 0 ? nextMoves[nextMoves.length - 1].fenAfter : gameStartFenRef.current;
-    void preAnalyzePosition(nextFen, nonce);
+    const turnAfterUndo = new Chess(nextFen).turn();
+    if (turnAfterUndo !== playerColor) {
+      void playBotTurn(nextFen, nextMoves, difficulty, playerColor, nonce);
+    } else {
+      void preAnalyzePosition(nextFen, nonce);
+    }
   };
 
   const hasActiveUnfinishedGame = moves.length > 0 && !gameOverState && !isReviewMode;
@@ -1461,7 +1605,7 @@ export function App() {
         title: isColorSwitch ? 'Ganti Warna & Mulai Ulang?' : 'Mulai Permainan Baru?',
         message: isColorSwitch
           ? `Kamu sedang berada di tengah partai (${moves.length} ply). Mengganti warna ke ${nextColor === 'w' ? 'Putih' : 'Hitam'} akan mereset partai yang sedang berjalan.`
-          : `Partai yang sedang berlangsung (${moves.length} ply) belum selesai dan akan direset. Gunakan "Akhiri & Review" jika ingin menyimpannya ke Riwayat terlebih dahulu.`,
+          : `Partai yang sedang berlangsung (${moves.length} ply) belum selesai dan akan direset. Gunakan "Selesaikan Permainan" jika ingin menyimpannya ke Riwayat terlebih dahulu.`,
         confirmLabel: isColorSwitch ? 'Ya, Ganti & Reset' : 'Ya, Mulai Baru',
         tone: 'warning',
         action: () => void startNewGame(customColor, customDiff),
@@ -1514,10 +1658,29 @@ export function App() {
   };
 
   const handleEndAndReview = () => {
-    if (moves.length === 0) return;
+    const latestMoves = movesRef.current;
+    if (latestMoves.length === 0) return;
     sessionNonceRef.current += 1;
     setIsBotThinking(false);
     setQueuedPremove(null);
+    resetAnalysisState();
+
+    // Clear provisional flag on any still-pending final move so GameOverModal & accuracy never hang
+    const finalizedMoves = latestMoves.map((m) =>
+      m.provisional
+        ? {
+            ...m,
+            provisional: false,
+            deterministicCoach:
+              m.deterministicCoach.includes('sedang menghitung')
+                ? `Langkah ${m.san} dicatat saat permainan dihentikan.`
+                : m.deterministicCoach,
+          }
+        : m
+    );
+    movesRef.current = finalizedMoves;
+    setMoves(finalizedMoves);
+
     const finalRes = gameOverState ?? {
       result: 'unfinished' as const,
       reason: 'Permainan diselesaikan oleh pemain.',
@@ -1525,7 +1688,7 @@ export function App() {
     setGameOverState(finalRes);
     setIsReviewMode(false);
     setGameOverModalOpen(true);
-    persistGame(moves, finalRes.result, finalRes.reason, playerColor, difficulty);
+    persistGame(finalizedMoves, finalRes.result, finalRes.reason, playerColor, difficulty);
   };
 
   const handleEnterPostGameReview = useCallback(() => {
@@ -1543,11 +1706,20 @@ export function App() {
 
   const handleCopyLivePgn = useCallback(async () => {
     if (moves.length === 0) return;
-    const opponentName = cloningOpponent
-      ? `VS Cloning · ${cloningOpponent.displayUsername} (~${cloningOpponent.targetElo})`
-      : `Stockfish ${difficulty.name} (~${difficulty.elo})`;
+    const opponentName =
+      reviewOpponentLabel ??
+      (cloningOpponent
+        ? `VS Cloning · ${cloningOpponent.displayUsername} (~${cloningOpponent.targetElo})`
+        : `Stockfish ${difficulty.name} (~${difficulty.elo})`);
     const whiteName = playerColor === 'w' ? 'Pemain' : opponentName;
     const blackName = playerColor === 'b' ? 'Pemain' : opponentName;
+    const fullOpening =
+      gameStartFen === START_FEN
+        ? detectOpening(
+            moves.map((m) => m.san),
+            moves[moves.length - 1]?.fenAfter
+          )
+        : null;
     const pgn = buildLiveGamePgn({
       moves,
       startFen: gameStartFen,
@@ -1556,8 +1728,8 @@ export function App() {
       result: gameOverState?.result ?? null,
       playerColor,
       terminationReason: gameOverState?.reason ?? null,
-      openingName: detectedOpening?.entry.indonesianName ?? null,
-      openingEco: detectedOpening?.entry.eco ?? null,
+      openingName: fullOpening?.entry.indonesianName ?? null,
+      openingEco: fullOpening?.entry.eco ?? null,
     });
     const ok = await copyTextToClipboard(pgn);
     if (ok) {
@@ -1570,13 +1742,14 @@ export function App() {
         pgnCopyTimerRef.current = null;
       }, 2200);
     }
-  }, [moves, cloningOpponent, difficulty, playerColor, gameStartFen, gameOverState, detectedOpening]);
+  }, [moves, reviewOpponentLabel, cloningOpponent, difficulty, playerColor, gameStartFen, gameOverState]);
 
   const handleOpenSavedReview = (game: SavedGameSummary) => {
     cloningOpponentRef.current = null;
     setCloningOpponent(null);
     setCloningLastDecision(null);
     sessionNonceRef.current += 1;
+    reviewBranchNonceRef.current += 1;
     currentGameIdRef.current = game.id;
     const savedStart = game.startFen ?? START_FEN;
     gameStartFenRef.current = savedStart;
@@ -1592,10 +1765,20 @@ export function App() {
     setGameOverModalOpen(false);
     setIsReviewMode(true);
     setPgnCopied(false);
+    setReviewBranches({});
+    setActiveReviewBranch(null);
+    setReviewBranchAnalyzing(false);
+    setIsBotThinking(false);
+    setChatLoading(false);
+    resetAnalysisState();
+    const oppLabel = game.difficultyName.startsWith('VS Cloning')
+      ? `${game.difficultyName} (~${game.difficultyElo})`
+      : `Stockfish ${game.difficultyName} (~${game.difficultyElo})`;
+    setReviewOpponentLabel(oppLabel);
     setReviewMetaLabel(
       game.difficultyName.startsWith('VS Cloning')
-        ? `Review Partai: ${game.difficultyName} (~${game.difficultyElo})`
-        : `Review Partai: vs Stockfish ${game.difficultyName} (${game.difficultyElo})`
+        ? `Review Partai: ${oppLabel}`
+        : `Review Partai: vs ${oppLabel}`
     );
     setChatMessages([]);
     setActiveTab('play');
@@ -1605,11 +1788,13 @@ export function App() {
   };
 
   const handleAskCoachQuestion = async (question: string) => {
+    const myNonce = sessionNonceRef.current;
+    const targetFen = displayedFen;
     const userMsg: CoachChatMessage = {
       id: `q-${Date.now()}`,
       role: 'user',
       content: question,
-      fenAtQuestion: displayedFen,
+      fenAtQuestion: targetFen,
       timestamp: Date.now(),
       source: 'deterministic',
     };
@@ -1617,15 +1802,18 @@ export function App() {
     setChatLoading(true);
 
     try {
-      let analysis = preMoveAnalysisCacheRef.current.get(displayedFen) ?? null;
-      if (!analysis || analysis.fen !== displayedFen) {
-        analysis = await stockfishService.analyzePosition(displayedFen, {
+      let analysis = preMoveAnalysisCacheRef.current.get(targetFen) ?? null;
+      if (!analysis || analysis.fen !== targetFen) {
+        analysis = await stockfishService.analyzePosition(targetFen, {
           depth: 12,
           multiPv: 3,
           moveTimeMs: 650,
         });
-        preMoveAnalysisCacheRef.current.set(displayedFen, analysis);
-        setLiveAnalysis(analysis);
+        if (sessionNonceRef.current !== myNonce) return;
+        preMoveAnalysisCacheRef.current.set(targetFen, analysis);
+        if (displayedFenRef.current === targetFen) {
+          setLiveAnalysis(analysis);
+        }
       }
 
       if (settings.geminiApiKey.trim()) {
@@ -1633,7 +1821,7 @@ export function App() {
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
           question,
-          fen: displayedFen,
+          fen: targetFen,
           turnColor: displayedChess.turn(),
           sanHistory: sanHistoryUpToView,
           openingName: detectedOpening
@@ -1642,19 +1830,20 @@ export function App() {
           analysis,
           lastMoveRecord: selectedCoachMove,
         });
+        if (sessionNonceRef.current !== myNonce) return;
         setChatMessages((prev) => [
           ...prev,
           {
             id: `a-${Date.now()}`,
             role: 'assistant',
             content: answer,
-            fenAtQuestion: displayedFen,
+            fenAtQuestion: targetFen,
             timestamp: Date.now(),
             source: 'gemini',
           },
         ]);
       } else {
-        const chess = new Chess(displayedFen);
+        const chess = new Chess(targetFen);
         const turn = chess.turn();
         const hangingSelf = findHangingPieces(chess, turn);
         const hangingOpp = findHangingPieces(chess, turn === 'w' ? 'b' : 'w');
@@ -1686,32 +1875,36 @@ export function App() {
           '(Isi Gemini API Key di Pengaturan untuk penjelasan bahasa alami yang menjawab pertanyaan spesifikmu.)',
         ].join('\n');
 
+        if (sessionNonceRef.current !== myNonce) return;
         setChatMessages((prev) => [
           ...prev,
           {
             id: `a-${Date.now()}`,
             role: 'assistant',
             content: offlineAnswer,
-            fenAtQuestion: displayedFen,
+            fenAtQuestion: targetFen,
             timestamp: Date.now(),
             source: 'deterministic',
           },
         ]);
       }
     } catch (err) {
+      if (sessionNonceRef.current !== myNonce) return;
       setChatMessages((prev) => [
         ...prev,
         {
           id: `err-${Date.now()}`,
           role: 'assistant',
           content: err instanceof Error ? err.message : 'Gagal memproses pertanyaan.',
-          fenAtQuestion: displayedFen,
+          fenAtQuestion: targetFen,
           timestamp: Date.now(),
           source: 'deterministic',
         },
       ]);
     } finally {
-      setChatLoading(false);
+      if (sessionNonceRef.current === myNonce) {
+        setChatLoading(false);
+      }
     }
   };
 
@@ -1752,8 +1945,10 @@ export function App() {
     }
 
     const targetFen = displayedFen;
+    const legalCount = displayedChess.moves().length;
+    const minNeededLines = Math.min(3, Math.max(1, legalCount));
     const cached = preMoveAnalysisCacheRef.current.get(targetFen);
-    if (cached && cached.lines.length > 0) {
+    if (cached && cached.depth >= 12 && cached.lines.length >= minNeededLines) {
       setLiveAnalysis(cached);
       setHintError(null);
       setHintLoading(false);
@@ -1771,7 +1966,7 @@ export function App() {
     const timer = window.setTimeout(() => {
       void (async () => {
         const cachedNow = preMoveAnalysisCacheRef.current.get(targetFen);
-        if (cachedNow && cachedNow.lines.length > 0) {
+        if (cachedNow && cachedNow.depth >= 12 && cachedNow.lines.length >= minNeededLines) {
           if (hintRequestNonceRef.current === reqNonce && displayedFenRef.current === targetFen) {
             setLiveAnalysis(cachedNow);
             setHintLoading(false);
@@ -2063,16 +2258,20 @@ export function App() {
     }
   }, []);
 
-  const handleMarkDrillSolved = (drillId: string, lessonId: string) => {
+  const handleMarkDrillSolved = (
+    drillId: string,
+    lessonId: string,
+    lessonDrillIds?: string[]
+  ) => {
     setAcademyProgress((prev) => {
       const nextSolved = prev.solvedDrillIds.includes(drillId)
         ? prev.solvedDrillIds
         : [...prev.solvedDrillIds, drillId];
 
-      const lesson = ACADEMY_LESSONS.find((l) => l.id === lessonId);
-      const allDrillsDone = lesson
-        ? lesson.drills.every((d) => nextSolved.includes(d.id))
-        : false;
+      const allDrillsDone =
+        lessonDrillIds && lessonDrillIds.length > 0
+          ? lessonDrillIds.every((id) => nextSolved.includes(id))
+          : false;
       const nextCompleted =
         allDrillsDone && !prev.completedLessonIds.includes(lessonId)
           ? [...prev.completedLessonIds, lessonId]
@@ -2103,23 +2302,20 @@ export function App() {
     const rows: { moveNumber: number; white?: MoveRecord; black?: MoveRecord }[] = [];
     for (const m of moves) {
       if (m.color === 'w') {
-        rows.push({ moveNumber: rows.length + 1, white: m });
+        rows.push({ moveNumber: m.moveNumber, white: m });
       } else {
         const last = rows[rows.length - 1];
-        if (last && !last.black) {
+        if (last && !last.black && last.moveNumber === m.moveNumber) {
           last.black = m;
         } else {
-          rows.push({ moveNumber: rows.length + 1, black: m });
+          rows.push({ moveNumber: m.moveNumber, black: m });
         }
       }
     }
     return rows;
   }, [moves]);
 
-  const totalDrills = useMemo(
-    () => ACADEMY_LESSONS.reduce((sum, l) => sum + l.drills.length, 0),
-    []
-  );
+  const totalDrills = TOTAL_ACADEMY_DRILLS;
 
   const previewPlyOnly = useCallback((ply: number) => {
     setActiveReviewBranch(null);
@@ -2529,6 +2725,8 @@ export function App() {
                               </span>
                             )}
                           </>
+                        ) : reviewOpponentLabel ? (
+                          <span className="truncate">{reviewOpponentLabel}</span>
                         ) : (
                           <>
                             Stockfish {difficulty.name}{' '}
@@ -3178,7 +3376,9 @@ export function App() {
                   openingIdea={detectedOpening?.entry.idea ?? null}
                   chatMessages={chatMessages}
                   chatLoading={chatLoading}
-                  onRequestGeminiForMove={(rec) => void requestGeminiForMove(rec)}
+                  onRequestGeminiForMove={(rec) =>
+                    void requestGeminiForMove(rec, sessionNonceRef.current)
+                  }
                   onAskQuestion={(q) => void handleAskCoachQuestion(q)}
                   onOpenSettings={() => setSettingsOpen(true)}
                 />
@@ -3294,7 +3494,53 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="max-h-56 overflow-y-auto p-2">
+                    <div className="max-h-56 overflow-y-auto p-2">
+                    {reviewBranches[0] && reviewBranches[0].length > 0 && (
+                      <div className="mb-1.5 font-mono text-xs">
+                        <div
+                          key="play-branch-0"
+                          className="my-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-2 py-1 flex flex-wrap items-center justify-between gap-1"
+                        >
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-sans font-bold text-cyan-300 inline-flex items-center gap-1 mr-1">
+                              <GitBranch className="w-3 h-3" />
+                              Cabang Awal:
+                            </span>
+                            {reviewBranches[0].map((step, idx) => {
+                              const isCur =
+                                activeReviewBranch?.anchorPly === 0 &&
+                                activeReviewBranch.cursor === idx + 1;
+                              return (
+                                <button
+                                  key={`${step.index}-${step.uci}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setViewPly(0);
+                                    setActiveReviewBranch({ anchorPly: 0, cursor: idx + 1 });
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[11px] inline-flex items-center gap-1 ${
+                                    isCur
+                                      ? 'bg-cyan-500 text-slate-950 font-bold'
+                                      : 'bg-slate-900/70 text-cyan-100 hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <span>{formatVariationMoveLabel(step, idx === 0)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteReviewBranch(0)}
+                            title="Hapus cabang awal"
+                            aria-label="Hapus cabang awal"
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {moveRows.length === 0 ? (
                       <div className="py-6 text-center text-xs text-slate-500">
                         Belum ada langkah. Mulai dengan menggerakkan buah di papan.
@@ -3546,9 +3792,10 @@ export function App() {
         accuracy={playerStats.accuracy}
         playerMoveCount={playerStats.playerMoveCount}
         opponentLabel={
-          cloningOpponent
+          reviewOpponentLabel ??
+          (cloningOpponent
             ? `VS Cloning · ${cloningOpponent.displayUsername} (~${cloningOpponent.targetElo})`
-            : `Stockfish ${difficulty.name} (~${difficulty.elo})`
+            : `Stockfish ${difficulty.name} (~${difficulty.elo})`)
         }
         counts={playerStats.counts}
         isFinalizingAnalysis={playerStats.hasProvisionalPlayerMoves}

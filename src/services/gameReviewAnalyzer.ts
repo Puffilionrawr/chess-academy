@@ -56,6 +56,7 @@ export interface ParsedPgnGameStep {
   previousMoveToSquare: string | null;
   sanHistory: string[];
   previousPieceTargetsInOpening: string[];
+  isStandardStart?: boolean;
 }
 
 export interface ParsedPgnGame {
@@ -85,6 +86,7 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
   parser.loadPgn(pgn);
   const headers = parser.getHeaders();
   const startFen = headers.FEN && headers.SetUp === '1' ? headers.FEN : DEFAULT_START_FEN;
+  const isStandardStart = startFen.trim() === DEFAULT_START_FEN;
 
   const verboseMoves = parser.history({ verbose: true });
   const replay = new Chess(startFen);
@@ -99,6 +101,8 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
     const fenBefore = replay.fen();
     const wasInCheckBefore = replay.isCheck();
     const legalMoveCount = replay.moves().length;
+    const fenParts = fenBefore.trim().split(/\s+/);
+    const parsedFullMove = fenParts.length >= 6 ? parseInt(fenParts[5], 10) : NaN;
 
     const vm = verboseMoves[i];
     const moved = replay.move({
@@ -110,7 +114,7 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
 
     const fenAfter = replay.fen();
     const ply = i + 1;
-    const moveNumber = Math.ceil(ply / 2);
+    const moveNumber = Number.isFinite(parsedFullMove) && parsedFullMove >= 1 ? parsedFullMove : Math.ceil(ply / 2);
     const color = moved.color as PieceColor;
     const uci = `${moved.from}${moved.to}${moved.promotion ?? ''}`;
     runningSan.push(moved.san);
@@ -135,11 +139,13 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
       wasInCheckBefore,
       legalMoveCount,
       isCheckmate: replay.isCheckmate(),
-      isDrawAfter: replay.isDraw(),
+      // Only terminal non-playable/dead draws stop engine evaluation; unclaimed 3-fold or 50-move mid-game must still be analyzed!
+      isDrawAfter: replay.isStalemate() || replay.isInsufficientMaterial(),
       captured: moved.captured !== undefined,
       previousMoveToSquare: i > 0 ? verboseMoves[i - 1].to : null,
       sanHistory: [...runningSan],
       previousPieceTargetsInOpening: prevTargets,
+      isStandardStart,
     };
     steps.push(step);
 
@@ -155,6 +161,7 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
       evalBefore: { cp: 0, mate: null },
       evalAfter: { cp: 0, mate: null },
       bestMoveSan: null,
+      isStandardStart,
     });
 
     provisionalMoves.push({
@@ -176,7 +183,8 @@ export function parsePgnForReview(pgn: string): ParsedPgnGame {
       continuationSan: [],
       winProbLoss: 0,
       cpLoss: 0,
-      classification: isMoveInOpeningBook(step.sanHistory, step.fenAfter) ? 'book' : 'good',
+      classification:
+        isStandardStart && isMoveInOpeningBook(step.sanHistory, step.fenAfter) ? 'book' : 'good',
       facts,
       deterministicCoach: 'Menunggu evaluasi Stockfish untuk langkah ini...',
     });
@@ -228,7 +236,8 @@ export function buildReviewedMoveRecord(params: {
         )
       : 0;
 
-  const inBook = isMoveInOpeningBook(step.sanHistory, step.fenAfter);
+  const isStandardStart = step.isStandardStart ?? true;
+  const inBook = isStandardStart && isMoveInOpeningBook(step.sanHistory, step.fenAfter);
   const facts = extractTacticalFacts({
     fenBefore: step.fenBefore,
     fenAfter: step.fenAfter,
@@ -241,6 +250,7 @@ export function buildReviewedMoveRecord(params: {
     evalBefore,
     evalAfter,
     bestMoveSan: beforeAnalysis.bestMoveSan,
+    isStandardStart,
   });
 
   const { isSacrifice, isObviousRecapture } = detectMoveSacrificeAndRecapture({
@@ -335,6 +345,7 @@ export function computeDualPlayerReviewStats(
       winProbLoss: m.winProbLoss,
       allowedMate: m.facts.allowedMate,
       missedMate: m.facts.missedMate,
+      isExactBest: m.bestMoveUci !== null && m.uci === m.bestMoveUci,
     });
     if (m.color === 'w') {
       whiteCounts[m.classification] = (whiteCounts[m.classification] ?? 0) + 1;
@@ -381,6 +392,7 @@ export async function analyzeFullGameWithStockfish(params: {
     depth: cfg.depth,
     multiPv: cfg.multiPv,
     moveTimeMs: cfg.moveTimeMs,
+    signal,
   });
 
   if (signal?.aborted) throw new Error('REVIEW_ABORTED');
@@ -416,6 +428,7 @@ export async function analyzeFullGameWithStockfish(params: {
         depth: cfg.depth,
         multiPv: cfg.multiPv,
         moveTimeMs: cfg.moveTimeMs,
+        signal,
       });
     }
 

@@ -1,5 +1,7 @@
 import { Chess } from 'chess.js';
 import { ACADEMY_LESSONS } from '../src/data/curriculum.ts';
+import { TOTAL_ACADEMY_DRILLS, TOTAL_ACADEMY_LESSONS } from '../src/data/curriculumMeta.ts';
+import { normalizeExplorerMoveUci } from '../src/services/lichessExplorer.ts';
 import {
   OPENING_BOOK,
   detectOpening,
@@ -215,6 +217,26 @@ for (const lesson of ACADEMY_LESSONS) {
 }
 
 console.log(`Verified ${ACADEMY_LESSONS.length} lessons, ${totalDemoSteps} demo steps, ${totalDrills} interactive drills.`);
+if (ACADEMY_LESSONS.length !== TOTAL_ACADEMY_LESSONS || totalDrills !== TOTAL_ACADEMY_DRILLS) {
+  console.error(
+    `[META DRIFT] curriculumMeta (${TOTAL_ACADEMY_LESSONS}/${TOTAL_ACADEMY_DRILLS}) != curriculum (${ACADEMY_LESSONS.length}/${totalDrills})`
+  );
+  errors++;
+}
+
+// Verify Lichess Explorer Shredder/Chess960 castling UCI normalization (e1h1 -> e1g1, e8a8 -> e8c8)
+const wCastleFen = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+if (normalizeExplorerMoveUci(wCastleFen, 'e1h1', 'O-O') !== 'e1g1') {
+  console.error('[LICHESS UCI FAIL] Expected e1h1 (O-O) -> e1g1');
+  errors++;
+}
+const bCastleFen = 'r3kbnr/pppqpppp/2n5/3p1b2/3P1B2/2N2N2/PPPQPPPP/R3KB1R b KQkq - 6 5';
+if (normalizeExplorerMoveUci(bCastleFen, 'e8a8', 'O-O-O') !== 'e8c8') {
+  console.error('[LICHESS UCI FAIL] Expected e8a8 (O-O-O) -> e8c8');
+  errors++;
+}
+console.log('[LICHESS UCI PASS] Shredder castling e1h1->e1g1 and e8a8->e8c8 normalized cleanly.');
+
 if (errors > 0) {
   console.error(`\nFAILED with ${errors} errors.`);
   process.exit(1);

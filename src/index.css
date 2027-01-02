@@ -71,72 +71,75 @@
   }
 }
 
-/* Theme utility classes */
-.ui-canvas {
-  background-color: var(--ui-canvas);
-  transition: background-color 220ms ease;
+/* Theme component classes (layered so Tailwind utilities can override borders/colors cleanly) */
+@layer components {
+  .ui-canvas {
+    background-color: var(--ui-canvas);
+    transition: background-color 220ms ease;
+  }
+
+  .ui-header {
+    background-color: var(--ui-header);
+    border-color: var(--ui-border);
+    transition: background-color 220ms ease, border-color 220ms ease;
+  }
+
+  .ui-surface {
+    background-color: var(--ui-surface);
+    border-color: var(--ui-border);
+    transition: background-color 220ms ease, border-color 220ms ease;
+  }
+
+  .ui-surface-solid {
+    background-color: var(--ui-surface-solid);
+    border-color: var(--ui-border-strong);
+  }
+
+  .ui-surface-deep {
+    background-color: var(--ui-surface-deep);
+    border-color: var(--ui-border);
+  }
+
+  .ui-brand-badge {
+    background-image: linear-gradient(135deg, var(--brand-from), var(--brand-to));
+  }
+
+  .btn-accent {
+    background-color: var(--accent-600);
+    color: #ffffff;
+    transition: background-color 150ms ease, filter 150ms ease;
+  }
+
+  .btn-accent:hover:not(:disabled) {
+    background-color: var(--accent-500);
+  }
+
+  .btn-accent-soft {
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-300);
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .btn-accent-soft:hover:not(:disabled) {
+    filter: brightness(1.15);
+  }
 }
 
-.ui-header {
-  background-color: var(--ui-header);
-  border-color: var(--ui-border);
-  transition: background-color 220ms ease, border-color 220ms ease;
-}
-
-.ui-surface {
-  background-color: var(--ui-surface);
-  border-color: var(--ui-border);
-  transition: background-color 220ms ease, border-color 220ms ease;
-}
-
-.ui-surface-solid {
-  background-color: var(--ui-surface-solid);
-  border-color: var(--ui-border-strong);
-}
-
-.ui-surface-deep {
-  background-color: var(--ui-surface-deep);
-  border-color: var(--ui-border);
-}
-
-.ui-brand-badge {
-  background-image: linear-gradient(135deg, var(--brand-from), var(--brand-to));
-}
-
-.btn-accent {
-  background-color: var(--accent-600);
-  color: #ffffff;
-  transition: background-color 150ms ease, filter 150ms ease;
-}
-
-.btn-accent:hover:not(:disabled) {
-  background-color: var(--accent-500);
-}
-
-.btn-accent-soft {
-  background-color: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent-300);
-  transition: background-color 150ms ease, border-color 150ms ease;
-}
-
-.btn-accent-soft:hover:not(:disabled) {
-  filter: brightness(1.15);
-}
-
-.text-accent {
+/* Tailwind v4 utilities so hover:border-accent, focus:border-accent, etc. compile properly */
+@utility text-accent {
   color: var(--accent-400);
 }
 
-.text-accent-light {
+@utility text-accent-light {
   color: var(--accent-300);
 }
 
-.border-accent {
+@utility border-accent {
   border-color: var(--accent-border);
 }
 
-.bg-accent-soft {
+@utility bg-accent-soft {
   background-color: var(--accent-soft);
 }
 

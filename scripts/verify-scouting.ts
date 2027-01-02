@@ -700,6 +700,47 @@ assert(
       lowActRep.last30Days.historySpansBeyond30Days === true,
     `Low-activity player (5 in 30d + 35 older): recovers all 40 games for stats & history (got ${lowActRep.last30Days.totalGames}/${lowActRep.last30Days.games.length})`
   );
+
+  // Case C: Audit regression checks (bracketed PGN headers, malformed % ECOUrl, local PGN empty URL, Markdown sanitization)
+  const bracketedPgn =
+    '[Event "Weekend Blitz [U1600]"]\n[Site "Chess.com"]\n[ECO "B01"]\n\n1. e4 d5 2. exd5 Qxd5 1-0';
+  assert(
+    countFullMovesFromPgn(bracketedPgn) === 2,
+    'countFullMovesFromPgn ignores brackets inside quoted [Event "Weekend Blitz [U1600]"]'
+  );
+  const malformedPctOpening = normalizeChessComOpeningName(
+    'https://www.chess.com/openings/100%-Gambit-2.Nf3'
+  );
+  assert(
+    malformedPctOpening.name.includes('100%'),
+    'normalizeChessComOpeningName safely handles malformed % without throwing URIError'
+  );
+  const localCheckmatePgn = buildScoutedGameFromPgn(
+    '[Site "Karsa Catur"]\n[White "Alice"]\n[Black "Bob"]\n[Result "*"]\n\n1. f3 e5 2. g4 Qh4# *'
+  );
+  assert(
+    localCheckmatePgn.ok &&
+      localCheckmatePgn.game.url === '' &&
+      localCheckmatePgn.game.outcome === 'loss' &&
+      localCheckmatePgn.game.terminationCategory === 'checkmate',
+    'buildScoutedGameFromPgn keeps url="" for local PGNs (preventing history collision) and derives checkmate outcome'
+  );
+  const mdInjectionReport = buildScoutingReport({
+    username: 'mdtest',
+    nowMs,
+    rawPlayer: {
+      username: 'mdtest',
+      name: 'Alice | Admin\n<script>alert(1)</script>',
+      joined: joined2023,
+    },
+    rawStats: {},
+    rawGames: [],
+  });
+  const sanitizedMd = buildScoutingMarkdown(mdInjectionReport);
+  assert(
+    !sanitizedMd.includes('<script>') && sanitizedMd.includes('Alice \\| Admin'),
+    'buildScoutingMarkdown sanitizes pipes, newlines, and HTML angle brackets in untrusted profile fields'
+  );
 }
 
 console.log('\nAll scouting & dual-player game review verification checks passed!');
