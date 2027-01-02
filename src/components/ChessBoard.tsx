@@ -219,7 +219,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     setUserHighlights([]);
     setRightDrag(null);
     setSelectedSquare(null);
+    setDragFrom(null);
+    setPendingPromotion(null);
   }, [fen]);
+
+  useEffect(() => {
+    if (!interactive && !allowPremove) {
+      setSelectedSquare(null);
+      setDragFrom(null);
+      setPendingPromotion(null);
+    }
+  }, [interactive, allowPremove]);
 
   // Cancel queued premove on Escape key
   useEffect(() => {

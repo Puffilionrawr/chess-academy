@@ -3,12 +3,14 @@ import { Chess } from 'chess.js';
 import {
   AlertCircle,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Copy,
   Cpu,
   Eye,
   EyeOff,
@@ -25,7 +27,9 @@ import {
   RotateCcw,
   Scale,
   Settings,
+  Star,
   Swords,
+  Trophy,
   Undo2,
   Wrench,
   X,
@@ -77,6 +81,7 @@ import {
 } from './utils/chessHelpers';
 import { evaluateFideStatus } from './utils/fideRules';
 import { computeMaterialSummary } from './utils/material';
+import { buildLiveGamePgn, copyTextToClipboard } from './utils/pgnExport';
 import {
   type ActiveVariationPointer,
   type VariationBranchMap,
@@ -102,6 +107,7 @@ import { ChessBoard } from './components/ChessBoard';
 import { CoachPanel } from './components/CoachPanel';
 import { ConfirmModal } from './components/ConfirmModal';
 import { EvalBar } from './components/EvalBar';
+import { GameOverModal } from './components/GameOverModal';
 import { CapturedPiecesInline } from './components/MaterialStrip';
 
 const AcademyView = lazy(() =>
@@ -189,8 +195,10 @@ export function App() {
     result: SavedGameSummary['result'];
     reason: string;
   } | null>(null);
+  const [gameOverModalOpen, setGameOverModalOpen] = useState(false);
   const [isReviewMode, setIsReviewMode] = useState(false);
   const [reviewMetaLabel, setReviewMetaLabel] = useState<string | null>(null);
+  const [pgnCopied, setPgnCopied] = useState(false);
   // Interactive What-If variation branches during Post-Game / History review
   const [reviewBranches, setReviewBranches] = useState<VariationBranchMap>({});
   const [activeReviewBranch, setActiveReviewBranch] = useState<ActiveVariationPointer | null>(null);
@@ -207,6 +215,8 @@ export function App() {
   const hintRequestNonceRef = useRef<number>(0);
   const movesRef = useRef<MoveRecord[]>([]);
   const viewPlyRef = useRef<number>(0);
+  const isReviewModeRef = useRef<boolean>(false);
+  const isDisplayedPositionTerminalRef = useRef<boolean>(false);
   const reviewBranchesRef = useRef<VariationBranchMap>({});
   const activeReviewBranchRef = useRef<ActiveVariationPointer | null>(null);
   const reviewBranchNonceRef = useRef<number>(0);
@@ -215,6 +225,8 @@ export function App() {
   const currentGameIdRef = useRef<string>(`game-${Date.now()}`);
   const bootVariantInitializedRef = useRef<boolean>(false);
   const queuedPremoveRef = useRef<PremoveAction | null>(null);
+  const pgnCopyTimerRef = useRef<number | null>(null);
+  const postGameReviewRef = useRef<HTMLDivElement | null>(null);
   const executePlayerMoveRef = useRef<
     ((from: string, to: string, promotion?: PieceType) => boolean) | null
   >(null);
@@ -226,6 +238,18 @@ export function App() {
   useEffect(() => {
     viewPlyRef.current = viewPly;
   }, [viewPly]);
+
+  useEffect(() => {
+    isReviewModeRef.current = isReviewMode;
+  }, [isReviewMode]);
+
+  useEffect(() => {
+    return () => {
+      if (pgnCopyTimerRef.current !== null) {
+        window.clearTimeout(pgnCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     reviewBranchesRef.current = reviewBranches;
@@ -459,8 +483,13 @@ export function App() {
   const playerStats = useMemo(() => {
     const counts = emptyClassificationCounts();
     const losses: number[] = [];
+    let hasProvisionalPlayerMoves = false;
     for (const m of moves) {
-      if (!m.isPlayerMove || m.provisional) continue;
+      if (!m.isPlayerMove) continue;
+      if (m.provisional) {
+        hasProvisionalPlayerMoves = true;
+        continue;
+      }
       counts[m.classification] = (counts[m.classification] ?? 0) + 1;
       losses.push(
         effectiveMoveAccuracyLoss({
@@ -474,6 +503,7 @@ export function App() {
       accuracy: computeAverageAccuracy(losses),
       counts,
       playerMoveCount: losses.length,
+      hasProvisionalPlayerMoves,
     };
   }, [moves]);
 
@@ -711,7 +741,8 @@ export function App() {
               : 'draw';
           const fullReason = fide.articleRef ? `${fide.reason} (${fide.articleRef})` : fide.reason;
           setGameOverState({ result, reason: fullReason });
-          setIsReviewMode(true);
+          setIsReviewMode(false);
+          setGameOverModalOpen(true);
           window.setTimeout(() => {
             persistGame(movesRef.current, result, fullReason, pColor, activeDiff);
           }, 400);
@@ -791,8 +822,10 @@ export function App() {
       setFocusedMovePly(null);
       setQueuedPremove(null);
       setGameOverState(null);
+      setGameOverModalOpen(false);
       setIsReviewMode(false);
       setReviewMetaLabel(null);
+      setPgnCopied(false);
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
@@ -877,8 +910,10 @@ export function App() {
       setFocusedMovePly(null);
       setQueuedPremove(null);
       setGameOverState(null);
+      setGameOverModalOpen(false);
       setIsReviewMode(false);
       setReviewMetaLabel(label ?? 'Permainan Posisi Kustom (Board Editor)');
+      setPgnCopied(false);
       setReviewBranches({});
       setActiveReviewBranch(null);
       setReviewBranchAnalyzing(false);
@@ -903,7 +938,8 @@ export function App() {
           result,
           reason: fide.articleRef ? `${fide.reason} (${fide.articleRef})` : fide.reason,
         });
-        setIsReviewMode(true);
+        setIsReviewMode(false);
+        setGameOverModalOpen(true);
         return;
       }
 
@@ -998,7 +1034,9 @@ export function App() {
       setFocusedMovePly(seededMoves.length > 0 ? seededMoves.length : null);
       setQueuedPremove(null);
       setGameOverState(null);
+      setGameOverModalOpen(false);
       setIsReviewMode(false);
+      setPgnCopied(false);
       setReviewMetaLabel(
         openingInfo
           ? `Latihan Pembukaan: ${openingInfo.entry.indonesianName} (${openingInfo.entry.eco})`
@@ -1031,7 +1069,8 @@ export function App() {
           result,
           reason: fide.articleRef ? `${fide.reason} (${fide.articleRef})` : fide.reason,
         });
-        setIsReviewMode(true);
+        setIsReviewMode(false);
+        setGameOverModalOpen(true);
         return;
       }
 
@@ -1052,6 +1091,11 @@ export function App() {
       }
 
       const currentSnapshot = movesRef.current;
+      const fensBeforePlayer = [gameStartFenRef.current, ...currentSnapshot.map((m) => m.fenAfter)];
+      if (evaluateFideStatus(fensBeforePlayer).isAutomaticOver) {
+        return false;
+      }
+
       const fenBefore =
         currentSnapshot.length > 0
           ? currentSnapshot[currentSnapshot.length - 1].fenAfter
@@ -1134,6 +1178,29 @@ export function App() {
       // Official FIDE termination check across complete FEN history (#2)
       const allFensAfterPlayer = [gameStartFenRef.current, ...nextSnapshot.map((m) => m.fenAfter)];
       const fideAfterPlayer = evaluateFideStatus(allFensAfterPlayer);
+      const immediateAutoOverMeta = fideAfterPlayer.isAutomaticOver
+        ? {
+            result: (fideAfterPlayer.outcome === 'checkmate'
+              ? fideAfterPlayer.winner === playerColor
+                ? 'win'
+                : 'loss'
+              : 'draw') as SavedGameSummary['result'],
+            fullReason: fideAfterPlayer.articleRef
+              ? `${fideAfterPlayer.reason} (${fideAfterPlayer.articleRef})`
+              : fideAfterPlayer.reason,
+          }
+        : null;
+
+      if (immediateAutoOverMeta) {
+        // Lock board & present Game Over popup immediately (zero race window during final analysis)
+        setQueuedPremove(null);
+        setGameOverState({
+          result: immediateAutoOverMeta.result,
+          reason: immediateAutoOverMeta.fullReason,
+        });
+        setIsReviewMode(false);
+        setGameOverModalOpen(true);
+      }
 
       (async () => {
         setIsAnalyzing(true);
@@ -1289,21 +1356,16 @@ export function App() {
             prev.map((m) => (m.ply === playerPly ? finalizedRecord : m))
           );
 
-          if (fideAfterPlayer.isAutomaticOver) {
-            const result: SavedGameSummary['result'] =
-              fideAfterPlayer.outcome === 'checkmate'
-                ? fideAfterPlayer.winner === playerColor
-                  ? 'win'
-                  : 'loss'
-                : 'draw';
-            const fullReason = fideAfterPlayer.articleRef
-              ? `${fideAfterPlayer.reason} (${fideAfterPlayer.articleRef})`
-              : fideAfterPlayer.reason;
-            setGameOverState({ result, reason: fullReason });
-            setIsReviewMode(true);
+          if (immediateAutoOverMeta) {
             window.setTimeout(() => {
-              persistGame(movesRef.current, result, fullReason, playerColor, difficulty);
-            }, 250);
+              persistGame(
+                movesRef.current,
+                immediateAutoOverMeta.result,
+                immediateAutoOverMeta.fullReason,
+                playerColor,
+                difficulty
+              );
+            }, 200);
           }
 
           const curSettings = settingsRef.current;
@@ -1358,7 +1420,8 @@ export function App() {
         ? `Remis diklaim: Pengulangan Posisi ${liveFideStatus.claim.repetitionCount} Kali (FIDE Pasal 9.2).`
         : `Remis diklaim: Aturan 50 Langkah (${liveFideStatus.claim.fullMovesWithoutProgress} langkah tanpa gerak pion atau penangkapan, FIDE Pasal 9.3).`;
     setGameOverState({ result: 'draw', reason });
-    setIsReviewMode(true);
+    setIsReviewMode(false);
+    setGameOverModalOpen(true);
     persistGame(movesRef.current, 'draw', reason, playerColor, difficulty);
   };
 
@@ -1409,12 +1472,12 @@ export function App() {
   };
 
   const requestEndAndReview = () => {
-    if (moves.length === 0) return;
+    if (moves.length === 0 || gameOverState) return;
     setPendingConfirm({
-      title: 'Akhiri Partai & Buka Review?',
+      title: 'Selesaikan Permainan?',
       message:
-        'Partai aktif akan dihentikan sekarang, disimpan ke tab Riwayat, lalu seluruh evaluasi Stockfish serta grafik keunggulan akan dibuka penuh.',
-      confirmLabel: 'Ya, Akhiri & Review',
+        'Partai aktif akan dihentikan sekarang dan disimpan ke Riwayat, lalu ringkasan hasil serta opsi Ulasan Permainan & Tanding Ulang akan ditampilkan.',
+      confirmLabel: 'Ya, Selesaikan',
       tone: 'danger',
       action: () => handleEndAndReview(),
     });
@@ -1455,14 +1518,59 @@ export function App() {
     sessionNonceRef.current += 1;
     setIsBotThinking(false);
     setQueuedPremove(null);
-    setIsReviewMode(true);
     const finalRes = gameOverState ?? {
       result: 'unfinished' as const,
-      reason: 'Diakhiri untuk Review Pasca-Pertandingan.',
+      reason: 'Permainan diselesaikan oleh pemain.',
     };
     setGameOverState(finalRes);
+    setIsReviewMode(false);
+    setGameOverModalOpen(true);
     persistGame(moves, finalRes.result, finalRes.reason, playerColor, difficulty);
   };
+
+  const handleEnterPostGameReview = useCallback(() => {
+    setGameOverModalOpen(false);
+    setIsReviewMode(true);
+    window.requestAnimationFrame(() => {
+      postGameReviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, []);
+
+  const handleRematchFromGameOver = useCallback(() => {
+    setGameOverModalOpen(false);
+    void startNewGame(playerColor, difficulty);
+  }, [startNewGame, playerColor, difficulty]);
+
+  const handleCopyLivePgn = useCallback(async () => {
+    if (moves.length === 0) return;
+    const opponentName = cloningOpponent
+      ? `VS Cloning · ${cloningOpponent.displayUsername} (~${cloningOpponent.targetElo})`
+      : `Stockfish ${difficulty.name} (~${difficulty.elo})`;
+    const whiteName = playerColor === 'w' ? 'Pemain' : opponentName;
+    const blackName = playerColor === 'b' ? 'Pemain' : opponentName;
+    const pgn = buildLiveGamePgn({
+      moves,
+      startFen: gameStartFen,
+      whiteName,
+      blackName,
+      result: gameOverState?.result ?? null,
+      playerColor,
+      terminationReason: gameOverState?.reason ?? null,
+      openingName: detectedOpening?.entry.indonesianName ?? null,
+      openingEco: detectedOpening?.entry.eco ?? null,
+    });
+    const ok = await copyTextToClipboard(pgn);
+    if (ok) {
+      setPgnCopied(true);
+      if (pgnCopyTimerRef.current !== null) {
+        window.clearTimeout(pgnCopyTimerRef.current);
+      }
+      pgnCopyTimerRef.current = window.setTimeout(() => {
+        setPgnCopied(false);
+        pgnCopyTimerRef.current = null;
+      }, 2200);
+    }
+  }, [moves, cloningOpponent, difficulty, playerColor, gameStartFen, gameOverState, detectedOpening]);
 
   const handleOpenSavedReview = (game: SavedGameSummary) => {
     cloningOpponentRef.current = null;
@@ -1481,7 +1589,9 @@ export function App() {
     setFocusedMovePly(game.moves.length > 0 ? game.moves[game.moves.length - 1].ply : null);
     setQueuedPremove(null);
     setGameOverState({ result: game.result, reason: game.resultReason });
+    setGameOverModalOpen(false);
     setIsReviewMode(true);
+    setPgnCopied(false);
     setReviewMetaLabel(
       game.difficultyName.startsWith('VS Cloning')
         ? `Review Partai: ${game.difficultyName} (~${game.difficultyElo})`
@@ -1880,6 +1990,10 @@ export function App() {
 
   const handleReviewBranchMove = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
+      if (!isReviewModeRef.current || isDisplayedPositionTerminalRef.current) {
+        return false;
+      }
+
       const res = applyVariationMove({
         startFen: gameStartFenRef.current,
         mainlineMoves: movesRef.current,
@@ -2032,12 +2146,35 @@ export function App() {
     [previewPlyOnly, engineStatus, preAnalyzePosition]
   );
 
-  const canBranchInPostGame = isReviewMode || Boolean(gameOverState);
+  const isViewingFinalMainlinePly = !activeReviewBranch && viewPly === moves.length;
+
+  const displayedBranchFideStatus = useMemo(() => {
+    if (!activeReviewBranch) return null;
+    const prefixFens = [
+      gameStartFen,
+      ...moves.slice(0, activeReviewBranch.anchorPly).map((m) => m.fenAfter),
+      ...activeReviewBranchSteps.slice(0, activeReviewBranch.cursor).map((s) => s.fenAfter),
+    ];
+    return evaluateFideStatus(prefixFens);
+  }, [activeReviewBranch, gameStartFen, moves, activeReviewBranchSteps]);
+
+  const isDisplayedPositionTerminal =
+    displayedChess.isGameOver() ||
+    (displayedBranchFideStatus?.isAutomaticOver ?? false) ||
+    (isViewingFinalMainlinePly &&
+      (liveFideStatus.isAutomaticOver || gameOverState?.result === 'draw'));
+
+  useEffect(() => {
+    isDisplayedPositionTerminalRef.current = isDisplayedPositionTerminal;
+  }, [isDisplayedPositionTerminal]);
+
+  const canBranchInPostGame = isReviewMode && !isDisplayedPositionTerminal;
 
   const canInteractWithBoard =
     engineStatus === 'ready' &&
     !isBotThinking &&
     !gameOverState &&
+    !liveFideStatus.isAutomaticOver &&
     !isReviewMode &&
     isViewingLatest &&
     displayedChess.turn() === playerColor;
@@ -2045,6 +2182,7 @@ export function App() {
   const canPremoveNow =
     engineStatus === 'ready' &&
     !gameOverState &&
+    !liveFideStatus.isAutomaticOver &&
     !isReviewMode &&
     isViewingLatest &&
     displayedChess.turn() !== playerColor;
@@ -2564,11 +2702,9 @@ export function App() {
                     <ChessBoard
                       fen={displayedFen}
                       orientation={boardOrientation}
-                      interactive={
-                        canBranchInPostGame ? !displayedChess.isGameOver() : canInteractWithBoard
-                      }
+                      interactive={canBranchInPostGame || canInteractWithBoard}
                       allowedMoveColor={canBranchInPostGame ? 'both' : playerColor}
-                      allowPremove={!canBranchInPostGame && canPremoveNow}
+                      allowPremove={!isReviewMode && !gameOverState && canPremoveNow}
                       premoveColor={playerColor}
                       queuedPremove={queuedPremove}
                       onQueuePremove={setQueuedPremove}
@@ -2606,7 +2742,11 @@ export function App() {
                         )}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        {canBranchInPostGame
+                        {gameOverState && !isReviewMode
+                          ? 'Permainan berakhir • papan terkunci. Klik "Ulasan Permainan" untuk meninjau.'
+                          : isReviewMode && isDisplayedPositionTerminal
+                          ? 'Posisi akhir permainan terkunci • kembali ke langkah sebelumnya untuk coba variasi.'
+                          : canBranchInPostGame
                           ? 'Mode Review • geser buah di papan untuk coba cabang variasi (What-If)'
                           : canInteractWithBoard
                           ? 'Giliran kamu • klik-kanan & geser untuk panah kalkulasi'
@@ -2639,7 +2779,12 @@ export function App() {
                     <button
                       type="button"
                       onClick={handleUndo}
-                      disabled={moves.length === 0 || isReviewMode || settings.coachMode === 'exam'}
+                      disabled={
+                        moves.length === 0 ||
+                        isReviewMode ||
+                        Boolean(gameOverState) ||
+                        settings.coachMode === 'exam'
+                      }
                       className="px-3 py-2 rounded-xl ui-surface hover:border-accent border disabled:opacity-35 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
                     >
                       <Undo2 className="w-3.5 h-3.5" />
@@ -2688,15 +2833,45 @@ export function App() {
                     </button>
                   </div>
 
-                  {!isReviewMode && moves.length > 0 && (
+                  {!isReviewMode && !gameOverState && (
                     <button
                       type="button"
+                      data-finish-game="true"
                       onClick={requestEndAndReview}
-                      className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                      disabled={moves.length === 0}
+                      title={
+                        moves.length === 0
+                          ? 'Mainkan minimal 1 langkah untuk menyelesaikan permainan'
+                          : 'Selesaikan permainan dan buka popup hasil serta opsi Ulasan Permainan'
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 disabled:opacity-35 disabled:cursor-not-allowed text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                     >
                       <Flag className="w-3.5 h-3.5" />
-                      Akhiri & Review
+                      Selesaikan Permainan
                     </button>
+                  )}
+
+                  {gameOverState && !isReviewMode && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-reopen-gameover="true"
+                        onClick={() => setGameOverModalOpen(true)}
+                        className="px-3 py-2 rounded-xl ui-surface hover:border-accent border text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+                      >
+                        <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                        Lihat Hasil
+                      </button>
+                      <button
+                        type="button"
+                        data-enter-review="true"
+                        onClick={handleEnterPostGameReview}
+                        className="px-3.5 py-2 rounded-xl bg-[#81b64c] hover:bg-[#8ec555] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow"
+                      >
+                        <Star className="w-3.5 h-3.5 fill-current" />
+                        Ulasan Permainan
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -2762,9 +2937,53 @@ export function App() {
                   </div>
                 )}
 
+                {/* Post-Game Compact Banner (when game ended and popup was closed before entering Review) */}
+                {gameOverState && !isReviewMode && (
+                  <div
+                    data-postgame-locked-banner="true"
+                    className="ui-surface border border-slate-700 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 max-w-[600px] mx-auto lg:mx-0"
+                  >
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
+                        <Trophy className="w-3.5 h-3.5" />
+                        {gameOverState.result === 'win'
+                          ? 'Anda Menang!'
+                          : gameOverState.result === 'loss'
+                          ? 'Anda Kalah'
+                          : gameOverState.result === 'draw'
+                          ? 'Permainan Remis!'
+                          : 'Permainan Selesai'}
+                      </span>
+                      <p className="text-xs sm:text-sm text-slate-200 mt-0.5">{gameOverState.reason}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleEnterPostGameReview}
+                        className="px-3.5 py-2 rounded-xl bg-[#81b64c] hover:bg-[#8ec555] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                      >
+                        <Star className="w-3.5 h-3.5 fill-current" />
+                        Ulasan Permainan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRematchFromGameOver}
+                        className="px-3 py-2 rounded-xl ui-surface-deep hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Tanding Ulang
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Post-Game Review Summary & Scrubbable Advantage Chart */}
-                {(isReviewMode || gameOverState) && (
-                  <div className="ui-surface border border-accent rounded-2xl p-4 space-y-4 max-w-[600px] mx-auto lg:mx-0">
+                {isReviewMode && (
+                  <div
+                    ref={postGameReviewRef}
+                    data-postgame-review-panel="true"
+                    className="ui-surface border border-accent rounded-2xl p-4 space-y-4 max-w-[600px] mx-auto lg:mx-0"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent">
@@ -2775,11 +2994,21 @@ export function App() {
                           {gameOverState?.reason ?? 'Ringkasan Evaluasi Partai'}
                         </h3>
                       </div>
-                      <div className="px-3.5 py-2 rounded-xl ui-surface-deep border border-slate-800 text-center">
-                        <div className="text-[10px] text-slate-400 uppercase">Akurasi Kamu</div>
-                        <div className="text-lg font-extrabold font-mono text-accent">
-                          {playerStats.accuracy}%
+                      <div className="flex items-center gap-2">
+                        <div className="px-3.5 py-2 rounded-xl ui-surface-deep border border-slate-800 text-center">
+                          <div className="text-[10px] text-slate-400 uppercase">Akurasi Kamu</div>
+                          <div className="text-lg font-extrabold font-mono text-accent">
+                            {playerStats.accuracy}%
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={handleRematchFromGameOver}
+                          className="px-3 py-2 rounded-xl ui-surface-deep hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Tanding Ulang
+                        </button>
                       </div>
                     </div>
 
@@ -2956,12 +3185,42 @@ export function App() {
 
                 {/* Move History Sheet & Navigation */}
                 <div className="ui-surface border rounded-2xl overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between ui-surface-deep">
+                  <div className="px-3.5 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 ui-surface-deep">
                     <span className="text-xs font-bold text-slate-200 inline-flex items-center gap-1.5">
                       <BookOpen className="w-3.5 h-3.5 text-accent" />
                       Notasi Langkah ({moves.length} ply)
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-copy-pgn="true"
+                        onClick={() => void handleCopyLivePgn()}
+                        disabled={moves.length === 0}
+                        title={
+                          moves.length === 0
+                            ? 'Mainkan minimal 1 langkah untuk menyalin PGN'
+                            : 'Salin notasi PGN lengkap ke clipboard'
+                        }
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed transition-colors ${
+                          pgnCopied
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                        }`}
+                      >
+                        {pgnCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-300" />
+                            <span>PGN Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Salin PGN</span>
+                          </>
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => jumpToMovePly(0)}
@@ -3031,6 +3290,7 @@ export function App() {
                       >
                         <ChevronLast className="w-3.5 h-3.5" />
                       </button>
+                      </div>
                     </div>
                   </div>
 
@@ -3277,6 +3537,24 @@ export function App() {
           setPendingConfirm(null);
           fn?.();
         }}
+      />
+
+      <GameOverModal
+        open={gameOverModalOpen && Boolean(gameOverState)}
+        result={gameOverState?.result ?? 'unfinished'}
+        reason={gameOverState?.reason ?? ''}
+        accuracy={playerStats.accuracy}
+        playerMoveCount={playerStats.playerMoveCount}
+        opponentLabel={
+          cloningOpponent
+            ? `VS Cloning · ${cloningOpponent.displayUsername} (~${cloningOpponent.targetElo})`
+            : `Stockfish ${difficulty.name} (~${difficulty.elo})`
+        }
+        counts={playerStats.counts}
+        isFinalizingAnalysis={playerStats.hasProvisionalPlayerMoves}
+        onReview={handleEnterPostGameReview}
+        onRematch={handleRematchFromGameOver}
+        onClose={() => setGameOverModalOpen(false)}
       />
     </div>
   );

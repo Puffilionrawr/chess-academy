@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js';
 import { evaluateFideStatus } from '../src/utils/fideRules.ts';
+import { buildLiveGamePgn, resolvePgnResultToken } from '../src/utils/pgnExport.ts';
 
 function assert(cond: boolean, msg: string) {
   if (!cond) {
@@ -67,4 +68,60 @@ function assert(cond: boolean, msg: string) {
   assert(sDead.isAutomaticOver && sDead.outcome === 'dead-position', 'Same-color K+B vs K+B triggers FIDE Art. 5.2.2 dead position');
 }
 
-console.log('\nALL FIDE RULES VERIFICATION TESTS PASSED!');
+// 5. Live PGN export builder (standard start, draw result, custom FEN Black-to-move)
+{
+  assert(resolvePgnResultToken('win', 'w') === '1-0', 'resolvePgnResultToken win as White -> 1-0');
+  assert(resolvePgnResultToken('win', 'b') === '0-1', 'resolvePgnResultToken win as Black -> 0-1');
+  assert(resolvePgnResultToken('loss', 'w') === '0-1', 'resolvePgnResultToken loss as White -> 0-1');
+  assert(resolvePgnResultToken('draw', 'w') === '1/2-1/2', 'resolvePgnResultToken draw -> 1/2-1/2');
+  assert(resolvePgnResultToken('unfinished', 'w') === '*', 'resolvePgnResultToken unfinished -> *');
+  assert(resolvePgnResultToken(null, 'w') === '*', 'resolvePgnResultToken ongoing -> *');
+
+  const stdPgn = buildLiveGamePgn({
+    moves: [
+      { color: 'w', san: 'e4' },
+      { color: 'b', san: 'e5' },
+      { color: 'w', san: 'Nf3' },
+      { color: 'b', san: 'Nc6' },
+    ],
+    whiteName: 'Pemain',
+    blackName: 'Stockfish Klub (~1450)',
+    result: null,
+    playerColor: 'w',
+    openingEco: 'C44',
+    openingName: 'Permainan Terbuka',
+    date: new Date(2027, 0, 2),
+  });
+
+  const roundTrip = new Chess();
+  roundTrip.loadPgn(stdPgn);
+  assert(
+    roundTrip.history().join(' ') === 'e4 e5 Nf3 Nc6' &&
+      stdPgn.includes('[Result "*"]') &&
+      stdPgn.includes('[ECO "C44"]') &&
+      stdPgn.endsWith('1. e4 e5 2. Nf3 Nc6 *'),
+    'buildLiveGamePgn generates valid chess.js-parseable standard PGN'
+  );
+
+  const customFen = '8/8/8/8/4k3/4p3/4K3/8 b - - 0 42';
+  const customPgn = buildLiveGamePgn({
+    moves: [
+      { color: 'b', san: 'Kd4' },
+      { color: 'w', san: 'Ke1' },
+    ],
+    startFen: customFen,
+    whiteName: 'Pemain',
+    blackName: 'Stockfish Klub (~1450)',
+    result: 'draw',
+    playerColor: 'w',
+    date: new Date(2027, 0, 2),
+  });
+  assert(
+    customPgn.includes('[SetUp "1"]') &&
+      customPgn.includes(`[FEN "${customFen}"]`) &&
+      customPgn.includes('42... Kd4 43. Ke1 1/2-1/2'),
+    'buildLiveGamePgn handles custom FEN & Black-to-move numbering cleanly'
+  );
+}
+
+console.log('\nALL FIDE RULES & PGN EXPORT VERIFICATION TESTS PASSED!');
